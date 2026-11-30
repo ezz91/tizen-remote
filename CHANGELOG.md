@@ -1,0 +1,284 @@
+# Tizen Remote: changes
+
+## 0.22-beta.1 (1 December 2026)
+
+Versions now count from 0.x until a stable 1.0; betas are untested builds. (Built first as 1.22, same fixes.)
+
+- Find your TV: the address box no longer suggests one, and Connect with it empty asks for the address.
+
+Fixes from the code review of 1.21 (30 November 2026).
+
+- Open TV: the 30 seconds of wake packets are now timed by the clock. A TV in standby answers at once ("standby"),
+  so 1.21's 30 rounds were over in about 6 seconds and it gave up too early. The new-address search starts after 15 s.
+- Volume after the TV gets a new address: the volume address is looked up again for the new one (1.21 kept sending
+  to the old address until the app was closed fully).
+- Lock-screen and notification buttons: each press is kept open until its key has gone out to the TV (well under a
+  second when connected, 5 seconds at most), so Android can't close the app before it's sent.
+- Presses while the connection is down: only plain key presses and typed text wait for it (up to 6 s, as before).
+  Held keys (hold OK), mouse moves, Power and input keys are dropped instead of arriving seconds late; the log says
+  "not sent (no connection): …".
+- Instant inputs (IP Control): one "refused" answer from the TV no longer drops the pairing; only a second one in a
+  row does. The log says which happened.
+
+## 1.21 (18 November 2026)
+
+After the TV had been off overnight: Open TV didn't wake it, the TV asked Allow again, and Home opened Samsung's home.
+
+- Home: one unanswered question to the TV (it was still starting up) marked Free My TV as not installed, so Home went
+  to Samsung's home from then on. Now that takes three misses in a row on separate connections, and if Free My TV
+  doesn't open, Home falls back to Samsung's home instead of doing nothing. This version marks it installed again on
+  the next connection.
+- Allow again: a refusal of the saved permission no longer drops it at once. The remote keeps it and tries again in
+  4 seconds; only a second refusal in a row drops it. The log says which happened ("TV refused the saved
+  permission", "Connected with the saved permission", "New permission from the TV").
+- Open TV: wake packets every second for up to 30 seconds (was every 3 seconds for 20), and halfway the remote looks
+  for the TV at a new address in case the router changed it overnight. The log shows "Wake: …" lines and whether the
+  TV is on Wi-Fi or a cable.
+- "On the TV now" with the TV's own remote: a switch to an HDMI input is now taken as it is. 1.19 asked the apps
+  first, and one still reporting itself "visible" behind the input was marked instead. The log says "TV input now: …".
+
+## 1.20 (17 November 2026)
+
+- Lock-screen and notification buttons answer at once, quick presses included. 1.18 and 1.19 held each press open
+  for 9 seconds, and Android waits for that before delivering the next one, so several presses arrived seconds late.
+  Volume presses add up from the level last read (kept 20 seconds) instead of reading the TV each time.
+- Removed: the home-screen widget (it looked broken) and the picture mode per source (the TV didn't change mode).
+  Remove the widget from the home screen if it's still there.
+
+## 1.19 (17 November 2026)
+
+- Notification and lock screen: the everyday controls only (volume down and up, mute, play/pause, Home), so a source
+  is never changed by accident. Pulled down: Back as well, and the first three tiles under "Sources". The tiles are
+  whatever that TV's first three are, so it works on any TV (HDMI 1 to 3 on a TV without PS5, Nuvio or Free My TV);
+  Home is Samsung's own home on a TV without Free My TV.
+- Widget redesigned: the TV's name (opens the remote) with Home and the remote at the top; Back, volume, play/pause
+  and mute as big buttons; the three sources as small outlined chips at the bottom.
+- Picture mode: reads the TV's current mode first. On a PC input or while HDR plays the TV names its modes with a
+  suffix ("StandardPC", "StandardHDR") and refuses the plain name: the remote then sends the name with that suffix.
+  Calls to IP Control go one at a time (the TV drops overlapping ones). Set 3 seconds after an input opens. The log
+  says "IP Control: picture now …, wanted …" and what the TV reports afterwards.
+- Picture modes are in a list of their own: Settings, Picture, Picture mode per source.
+- "On the TV now" follows the TV's own remote while the app is open (the input is checked every 9 seconds).
+- A thin line between the tabs and the pad again, inside the one border.
+
+## 1.18 (17 November 2026)
+
+- Lock-screen and notification controls: when the app goes away with the TV on, a silent notification holds your
+  first three tiles (PC, PS5, Nuvio), volume down and up, and play/pause; pulled down, also mute and Home. It shows on
+  the lock screen, goes when the TV is turned off from the phone, and after 4 hours. Settings, On the phone, turns it
+  off. Android asks once for notifications.
+- Home-screen widget (4 x 2, in the style of Samsung's own): the first three tiles, then volume, play/pause, Home and
+  the app. Settings, On the phone, Add puts it on the home screen.
+- Quick Settings tile "TV remote": opens the remote from the pull-down panel. Settings, On the phone, Add.
+- The input on the TV: with Instant inputs paired, when no app is in front the remote asks the TV which input it's
+  on (IP Control's getTVStates) and marks that tile "On the TV now". The Connection log shows "TV states: input …,
+  picture …".
+- Picture mode per input or app: Settings, Picture: Keep as is, Standard, Dynamic, Movie or Filmmaker Mode for each
+  tile, set through IP Control a moment after it opens from the phone (the widget and lock screen too). The command's
+  parameter name isn't published: the log says "IP Control: picture … ok" or what the TV answered. PS5 games get
+  Game Mode by themselves (the TV's Auto Game Mode).
+- One way to open tiles for the app, the widget and the lock screen alike (IP Control, the local channel, then Free
+  My TV, then the TV's HDMI key).
+
+## 1.17 (17 November 2026)
+
+- One border round the tabs and the pad together (no line between them), as one block apart from the apps tray.
+
+## 1.16 (17 November 2026)
+
+- Remote screen: the tabs and the pad are one block (no gap, one colour), set apart from the apps tray above.
+- Keyboard screen: the text field's writing is smaller and plain, with a short placeholder.
+- Edge scroll left and up (right and down worked in 1.15): at those edges the cursor sat on Nuvio's side bar and top
+  bar, which took the arrows and the wheel. The first step now moves the cursor back in a little, then scrolls.
+
+## 1.15 (17 November 2026)
+
+- Keyboard screen compact: one-line title, the explanation as the text field's placeholder, shorter Paste / Speak /
+  Clear: the mouse pad gets most of the room above the phone's keyboard.
+- More space between the apps tray and the tabs.
+
+## 1.14 (17 November 2026)
+
+- Point mode: holding OK is a touch of its own. Point at the item, lift the thumb, put it down again and keep the
+  phone still: OK is held. Stopping on a title while pointing no longer holds it (1.11 to 1.13 did). Tremor
+  (under about 14 degrees a second) doesn't count as moving.
+- PC, PS5 and Nuvio sit in a tray of their own, set apart from the tabs and the pad by colour and space.
+- Edge scroll sideways: the side bands are wider (12% of the screen), and a push across nearly the whole screen
+  counts as reaching that edge. The Connection log says when the cursor enters an edge band and when scrolling
+  starts ("edge band: right (cursor about …)", "edge scroll: armed right").
+
+## 1.13 (17 November 2026)
+
+- Typing: the phone is now a Bluetooth mouse only, by default (Settings > Bluetooth keyboard turns the keyboard back
+  on). With the keyboard, the TV took the phone for a physical keyboard set to Arabic and converted typed text by
+  that layout, even text sent through its own keyboard (SmartThings' typing too). Without it, the TV's own keyboard
+  takes the phone's text letter for letter, English or Arabic. If the TV still treats the phone as a keyboard, remove
+  the phone from the TV's Bluetooth list and pair it again (it now pairs as a mouse).
+- The keyboard screen has a mouse pad under the text box: move and click on the TV while typing.
+- All apps: an app the TV lists under two ids (WATCH IT, MBC Shahid) shows once, with its icon, by name.
+
+## 1.12 (17 November 2026)
+
+- PC, PS5 and Nuvio sit above the tabs (Remote, Playing, Apps), so the tabs are between them and the pad: a tap
+  meant for the pad's mode buttons can't open an app by mistake.
+- Settings rebuilt as grouped cards (TV, Remote mode, Buttons and volume, Touchpad mouse and pointing, Look, Help):
+  short names, one grey line under each, switches on the right, choices showing their value and opening a short
+  list. "Keep the screen on" is one row (Off, 5, 10, 30 min). Invert scrolling is in Settings too.
+- Edge scroll left and right: the push towards the edge is measured over time, not per message (Point mode's many
+  small moves never added up sideways in 1.11).
+
+## 1.11 (17 November 2026)
+
+- Typing: whenever the TV's own keyboard is open (Nuvio's search), text goes through the TV's text route, which
+  types the exact letters. Bluetooth typing follows the TV's keyboard layout and gave Arabic letters for English
+  keys ("the dark" came out as "فاث يشقن").
+- Connection: coming back to the app checks the connection with a ping and reconnects at once if the TV has let
+  it go; a ping every 20 s keeps it from going idle.
+- Point mode steadier: slow movements are smoothed much more (a hand's tremor), quick ones stay quick. Holding OK
+  goes by the phone being nearly still for 0.7 s, however the cursor drifted on the way.
+- Edge scroll tolerates a shaky hand: the edge counts within 8% of it, small moves don't stop the scrolling,
+  moving back out of the edge does (or a click). Up to 60 steps.
+- App logos kept in the remote (Netflix, Prime Video, YouTube, Nuvio, Apple TV, Spotify, Plex, Crunchyroll, Max),
+  for when the TV doesn't hand over its own icons.
+
+## 1.10 (17 November 2026)
+
+- Instant inputs through Samsung's IP Control (the TV's "IP Remote" setting, HTTPS JSON-RPC on port 1516, the way
+  installers' control systems switch Samsung TVs): Settings > "Instant inputs: pair with the TV's IP Remote", Allow
+  on the TV once. PC and PS5 then try it first (`inputSourceControl`), before the TV's local channel and Free My TV.
+  The log says "IP Control: HDMI3 ok in … ms" or why not.
+- An Invert button at the pad's top corner (Mouse and Point modes): scrolling the other way round.
+
+## 1.9 (17 November 2026)
+
+- The mouse no longer stays on "Starting the mouse…" after coming back to the app: if the phone's Bluetooth service
+  let it go meanwhile, it starts over by itself. When the TV drops the mouse, the remote asks it to connect again.
+- Taken out again: starting the TV's channel app from 1.8 (the TV's server doesn't know it: "unknown", "start
+  refused"), which only added 2 s before the Free My TV route.
+
+## 1.8 (17 November 2026)
+
+- PC and PS5: tried starting the TV's channel app (mobilebff) when the switch got no answer; the TV refused it
+  (removed in 1.9).
+- Connection: stays connected to the TV and as a mouse for 3 minutes after leaving the app or turning the screen off,
+  so coming back is instant. A dropped connection comes back by itself at once (then up to 3 more tries) before the
+  banner shows, and presses made while it reconnects are sent once it's back (up to 6 s old).
+- The screen no longer jumps to Playing by itself: it stays on the tab last used. The pad's own automatic switch
+  (Mouse or Touchpad by app) never happens while the pad was used in the last 8 s.
+- Edge scroll: the cursor pushed to an edge of the screen and kept there for 0.7 s scrolls that way, slowly (up and
+  down with the wheel, left and right with the arrow keys); any move or click stops it. Settings > Mouse.
+- Two-finger slides and the bottom strip sideways: sent as the arrow keys (the TV ignores sideways scrolling).
+- Point mode: pointing at an item and then keeping the phone still for 0.7 s holds OK on it (1.6 and 1.7 gave up
+  on the hold once the phone had moved), and the cursor stays put while held.
+
+## 1.7 (17 November 2026)
+
+- PC and PS5 switch straight to the input in about a second, also from inside Nuvio. (The direct switch failed while
+  Free My TV was watching for Home on the same channel; Free My TV's build of 17 November, afternoon, no longer does.)
+- When the TV doesn't answer the direct switch within 1.5 s, the remote goes through Free My TV at once instead of
+  waiting 6 to 9 s for the TV's lists first. Only the latest PC or PS5 press acts: pressing again doesn't stack routes.
+- The Connection log shows how long the TV took ("ok in 640 ms", "no answer in 1500 ms").
+- "Teach the way to an input" removed: inputs open only through the TV's own channel, Free My TV, or the TV's HDMI key.
+
+## 1.6 (17 November 2026)
+
+- Point mode, the fourth pad button (Touchpad | Arrows | Mouse | Point): with the thumb on the pad, turning the
+  phone (held like a remote, screen up) moves the cursor, through the phone's gyroscope. Lift the thumb and it stops.
+  Tap = click; thumb down and the phone kept still for 0.6 s = hold OK; two fingers scroll, two-finger tap = right
+  click. Two quick shakes bring the cursor back to about the middle. Settings > Mouse > Point speed. The sensor runs
+  only while the thumb is down (the shake watch only while Point is chosen). Apps that follow a cursor switch to Point
+  instead of Mouse when Point was the last one picked.
+- Saved TVs: tap the TV's name at the top (or Settings > TVs) to switch, add or remove one. Each keeps its own pairing,
+  tiles, recent apps, Bluetooth mouse connection and the way to its inputs; the first one is the one paired before, as before.
+- TVs without Free My TV (the remote checks): Home opens Samsung's own home, and new TVs start with HDMI 1 to 3,
+  YouTube, Netflix and Prime Video as tiles.
+- The TV's own app list and icons: the home screen's apps, with their icons, from the TV's local channel; they show
+  in the tiles and in All apps. Inputs still called "HDMI n" take the TV's name for them (a console's, over HDMI-CEC).
+  An app the TV's server won't open is opened through its home-screen tile.
+- Inputs on any TV, by the fastest way that works there: the local channel; Free My TV (where installed); a way taught once
+  through the TV's source list (Settings > Teach the way to an input); else the TV's HDMI key (TVs before 2021).
+- The on-screen − and + move the volume by the same step as the phone's buttons (5 by default).
+
+## 1.5 (17 November 2026)
+
+- Mouse: two fingers slide to scroll any way (as the strips do, following the fingers) and a two-finger tap is a
+  right click.
+- Mouse: holding still for half a second now holds OK, as the TV's own remote does (Nuvio opens a title's menu), on
+  whatever the cursor is over; let go to release. Settings > Mouse > "Holding still on the mouse pad" switches back to
+  dragging.
+- PC and PS5: the input's id is remembered from the first switch, so later ones go straight to it (the TV's list
+  took up to 3 s to answer the first time on the test TV (a Q80C)). A TV that switched this way before is asked again even
+  after a moment it didn't answer (it was busy), instead of falling back to Free My TV until the app is reopened.
+- Tested on the test TV (a Q80C) (1.4's log): the TV's local channel switches to HDMI 3 directly, with `launch.app` on its
+  home-screen tile the first time and `launch.extsource` after.
+
+## 1.4 (17 November 2026)
+
+- PC and PS5 switch straight to HDMI 3 and 4 through the TV's local SmartThings channel
+  (`com.samsung.tv.mobilebff`: `get.extsources` and `launch.extsource`, else the home screen's input tile with
+  `launch.app`), found by the Home Assistant samsungtv_smart project. No pairing, no Free My TV step. Settings >
+  Connection log shows each step ("input channel: …"). When the TV doesn't answer it, the remote uses the route below.
+- Otherwise PC and PS5 open by sending the port's number (3 or 4) once Free My TV is up, which Free My TV (17 November build)
+  turns into that input wherever its focus is. Pressing OK on the first tile opened Nuvio when the focus was still
+  on Nuvio. Waits 0.65 s for Free My TV to come to the front.
+- The volume number and the TV follow the slider as it moves (it used to change only on letting go).
+- The phone's volume buttons move the TV's volume 5 a press (Settings: 1, 2, 5 or 10), set in one go when the TV's
+  level is known. Volume changes are sent one at a time, newest first, so quick presses or a quick slide never land
+  out of order.
+
+## 1.3 (17 November 2026)
+
+- Scrolling follows the thumb: down scrolls down, right scrolls right (1.2 had both the other way).
+- PC and PS5 open quicker: the remote asks every 0.25 s whether Free My TV is up and waits 0.45 s (was 0.4 s and 0.7 s).
+- The auto-switch's checks of which app is on the TV run on their own, so they never hold up opening an app or input.
+- A mode picked by hand holds until the TV changes app, also when the mouse reconnects.
+- Bluetooth turned off or on from the phone's quick settings is picked up while the app is open.
+- Says so when another app on the phone already uses Bluetooth as a mouse or keyboard (only one can).
+- When the TV asks for text while the Bluetooth keyboard was typing, the TV's own text request takes over cleanly.
+- Leaving and reopening the app quickly no longer leaves an old Bluetooth registration behind.
+
+## 1.2 (17 November 2026)
+
+- Mouse mode replaces Pointer: the phone becomes a real Bluetooth mouse and keyboard for the TV (paired once in the
+  TV's Bluetooth settings, then it connects by itself while the app is open). Apps that follow a mouse (Free My TV,
+  Nuvio, the browser) now click what the cursor is on.
+- One thumb: slide to move (quick slides go further), tap to click, keep still half a second to hold the button and
+  drag (a strong vibration says it's held), lift to let go. No right-click.
+- Scrolling: a strip on the thumb-side edge scrolls up and down (a flick keeps going), the bottom strip sideways.
+- Switches by itself (Settings > Mouse): Mouse when Free My TV, Nuvio or the browser is on the TV and the mouse is
+  connected, back to the touchpad (or arrows, whichever was used last) for streaming apps. Picking a mode by hand
+  holds until the TV changes app.
+- Keyboard types through the Bluetooth keyboard when it's connected (into the text box selected on the TV); letters
+  a US keyboard can't type, and text the TV asks for itself, still go through the TV's own text request.
+- Bottom row is now Keyboard | Home | Back; Settings > Left-handed flips it and moves the scroll strip to the left.
+- Mouse speed setting; Settings > Pair the phone with the TV explains the pairing.
+- The volume bar is a little shorter in Mouse mode, so the pad reaches further down.
+
+## 1.1 (17 November 2026)
+
+- Apps and Home now open through the TV's own server (port 8001), which the test TV (a Q80C) accepts; the remote channel's
+  launch request did nothing there. Store apps go by their Smart Hub number.
+- PC and PS5: the TV ignored the HDMI keys, so the remote opens Free My TV and picks its PC or PS5 tile.
+- All apps: the TV doesn't hand the phone its full list, so it shows the apps the TV confirms from a list of known
+  ones (the test TV's, and common store apps).
+- Pointer: a tap now presses OK on what the cursor points at (the TV refused pointer clicks, "cursor not available").
+- Settings > Connection log: what the TV answered, for testing.
+- Button labels centred under their icons; tab icons sit next to their names.
+
+## 1.0 (17 November 2026), first build
+
+- Three screens: Remote (PC, PS5, Nuvio; touchpad, round arrows or pointer; volume; Back, Home, Keyboard), Playing
+  (pause, skip, drag to skip further, show controls, OK / skip intro) and Apps (six tiles with the TV's own icons,
+  Recent with "Continue <app>", All apps with search). Swipe between Playing and Apps.
+- Home opens Free My TV directly; hold it (2 s, settable) for Samsung's home.
+- Power: hold 1.5 s to turn off, keep holding to 3 s for the sleep timer (30, 60, 90 min). When the TV is off, a tap
+  turns it on (Wi-Fi wake-up) and opens Free My TV.
+- Remote mode toggle: back gesture = TV Back, volume buttons = TV volume, screen stays on (10 min after the last touch
+  by default; off as soon as the TV turns off).
+- Keyboard: opens by itself when the TV asks for text; paste, paste suggestion, voice typing.
+- Settings: Remote mode's features, keep-screen-on time, pause on calls (with a Resume notification), hold time,
+  touchpad speed, vibration, theme (auto, light, dark), open the TV's settings, change TV.
+- Opens on Playing when a film or video app is on the TV. Finds the TV on the Wi-Fi, and again after its address
+  changes. Connected only while the app is open.
+
+To check on the TV in the first test round: see "To check on the TV" in TIZEN-REMOTE.md.

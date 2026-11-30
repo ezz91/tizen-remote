@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal"
+    android:paddingTop="4dp" android:paddingBottom="4dp">
+        <FrameLayout android:id="@+id/voldown" android:layout_width="0dp" android:layout_height="40dp"
+            android:layout_weight="1" android:layout_marginEnd="6dp" android:background="@drawable/notif_btn">
+            <ImageView android:id="@+id/voldowni" android:layout_width="22dp" android:layout_height="22dp"
+                android:layout_gravity="center" android:scaleType="fitCenter" />
+        </FrameLayout>
+        <FrameLayout android:id="@+id/volup" android:layout_width="0dp" android:layout_height="40dp"
+            android:layout_weight="1" android:layout_marginEnd="6dp" android:background="@drawable/notif_btn">
+            <ImageView android:id="@+id/volupi" android:layout_width="22dp" android:layout_height="22dp"
+                android:layout_gravity="center" android:scaleType="fitCenter" />
+        </FrameLayout>
+        <FrameLayout android:id="@+id/mute" android:layout_width="0dp" android:layout_height="40dp"
+            android:layout_weight="1" android:layout_marginEnd="6dp" android:background="@drawable/notif_btn">
+            <ImageView android:id="@+id/mutei" android:layout_width="22dp" android:layout_height="22dp"
+                android:layout_gravity="center" android:scaleType="fitCenter" />
+        </FrameLayout>
+        <FrameLayout android:id="@+id/play" android:layout_width="0dp" android:layout_height="40dp"
+            android:layout_weight="1" android:layout_marginEnd="6dp" android:background="@drawable/notif_btn">
+            <ImageView android:id="@+id/playi" android:layout_width="22dp" android:layout_height="22dp"
+                android:layout_gravity="center" android:scaleType="fitCenter" />
+        </FrameLayout>
+        <FrameLayout android:id="@+id/home" android:layout_width="0dp" android:layout_height="40dp"
+            android:layout_weight="1" android:layout_marginEnd="0dp" android:background="@drawable/notif_btn">
+            <ImageView android:id="@+id/homei" android:layout_width="22dp" android:layout_height="22dp"
+                android:layout_gravity="center" android:scaleType="fitCenter" />
+        </FrameLayout>
+</LinearLayout>

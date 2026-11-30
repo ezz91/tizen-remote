@@ -1,0 +1,1326 @@
+package io.tizenremote;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * A Samsung TV over Samsung's own remote-control connection (the one SmartThings uses):
+ * wss://TV:8002/api/v2/channels/samsung.remote.control. The first connection makes the TV ask "Allow?"; its answer
+ * carries a token, kept so it never asks again. Everything the TV sends comes back to the listeners on the main thread.
+ */
+final class Tv {
+
+    static final String NAME = "Tizen Remote";
+    static final String FREE_MY_TV = "FreeMyTVio.FreeMyTV";
+
+    enum State { IDLE, CONNECTING, WAITING_FOR_ALLOW, CONNECTED, OFF, FAILED }
+
+    interface Listener {
+        default void onState(State state, String detail) {}
+        default void onImeStart(String text) {}
+        default void onImeEnd() {}
+        default void onApps(List<App> apps) {}
+    }
+
+    /** An installed app as the TV lists it. */
+    static final class App {
+        final String id, name, iconPath;
+        final int type;   // 2: web app (launched as DEEP_LINK), 4: native (NATIVE_LAUNCH)
+        App(String id, String name, int type, String iconPath) { this.id = id; this.name = name; this.type = type; this.iconPath = iconPath; }
+    }
+
+    private static Tv instance;
+
+    static synchronized Tv get(Context c) {
+        if (instance == null) instance = new Tv(c.getApplicationContext());
+        return instance;
+    }
+
+    private final Context context;
+    /** Saved TVs: "current" names the one in use, "slots" all of them; each keeps its own file ("tv" is the first). */
+    private final SharedPreferences tvs;
+    private volatile SharedPreferences prefs;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService net = counted(Executors.newSingleThreadExecutor());
+    private final ExecutorService side = counted(Executors.newFixedThreadPool(4));
+    /** The Mouse auto-switch's checks, kept apart so they never hold up an app opening. */
+    private final ExecutorService background = Executors.newFixedThreadPool(2);
+    private final List<Listener> listeners = new CopyOnWriteArrayList<>();
+    private final Map<String, List<Callback<byte[]>>> iconWaiters = new HashMap<>();
+    private volatile Ws ws;
+    private volatile State state = State.IDLE;
+    private volatile String detail = "";
+    private volatile List<App> apps = new ArrayList<>();
+    private int generation;
+
+    interface Callback<T> { void done(T value); }
+
+    // MARK: - 1.22: knowing when a press has gone out (for the lock-screen controls)
+
+    /** Work queued or running on the lanes that send to the TV. */
+    private static final java.util.concurrent.atomic.AtomicInteger busy = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** The same executor, counting its work in busy. */
+    private static ExecutorService counted(ExecutorService base) {
+        return new java.util.concurrent.AbstractExecutorService() {
+            @Override public void execute(Runnable r) {
+                busy.incrementAndGet();
+                try {
+                    base.execute(() -> { try { r.run(); } finally { busy.decrementAndGet(); } });
+                } catch (RuntimeException e) { busy.decrementAndGet(); throw e; }
+            }
+            @Override public void shutdown() { base.shutdown(); }
+            @Override public List<Runnable> shutdownNow() { return base.shutdownNow(); }
+            @Override public boolean isShutdown() { return base.isShutdown(); }
+            @Override public boolean isTerminated() { return base.isTerminated(); }
+            @Override public boolean awaitTermination(long t, TimeUnit u) throws InterruptedException { return base.awaitTermination(t, u); }
+        };
+    }
+
+    /** Nothing left to send: no work on the lanes, not connecting, and no press waiting for a connection that can come. */
+    private boolean idle() {
+        if (busy.get() > 0 || state == State.CONNECTING || state == State.WAITING_FOR_ALLOW) return false;
+        boolean waiting;
+        synchronized (pending) { waiting = !pending.isEmpty(); }
+        return !waiting || state == State.OFF || state == State.FAILED;
+    }
+
+    /**
+     * Calls done (on the main thread) once what was asked has gone out to the TV, seen idle twice 0.1 s apart (a lane's
+     * answer can queue more work), or after maxMs at the latest.
+     */
+    void whenIdle(Runnable done, long maxMs) {
+        long end = System.currentTimeMillis() + maxMs;
+        main.postDelayed(new Runnable() {
+            boolean once;
+            @Override public void run() {
+                boolean now = idle();
+                if ((now && once) || System.currentTimeMillis() >= end) { done.run(); return; }
+                once = now;
+                main.postDelayed(this, 100);
+            }
+        }, 100);
+    }
+
+    private Tv(Context c) {
+        context = c;
+        tvs = c.getSharedPreferences("tvs", Context.MODE_PRIVATE);
+        prefs = c.getSharedPreferences(slot(), Context.MODE_PRIVATE);
+    }
+
+    // MARK: - Saved TVs
+
+    String slot() { return tvs.getString("current", "tv"); }
+
+    List<String> slots() {
+        List<String> l = new ArrayList<>();
+        for (String x : tvs.getString("slots", "tv").split(",")) if (!x.isEmpty()) l.add(x);
+        if (!l.contains(slot())) l.add(slot());
+        return l;
+    }
+
+    private SharedPreferences slotPrefs(String slot) { return context.getSharedPreferences(slot, Context.MODE_PRIVATE); }
+    String nameOf(String slot) { return slotPrefs(slot).getString("name", slotPrefs(slot).getString("host", "New TV")); }
+    String hostOf(String slot) { return slotPrefs(slot).getString("host", ""); }
+
+    /** A new, empty TV (set up next with its address). */
+    String newSlot() {
+        List<String> l = slots();
+        int n = 2;
+        while (l.contains("tv" + n)) n++;
+        l.add("tv" + n);
+        tvs.edit().putString("slots", String.join(",", l)).apply();
+        return "tv" + n;
+    }
+
+    /** Switches to another saved TV: its own address, pairing, apps and inputs. */
+    void useSlot(String slot) {
+        disconnect();
+        List<String> l = slots();
+        if (!l.contains(slot)) l.add(slot);
+        tvs.edit().putString("current", slot).putString("slots", String.join(",", l)).apply();
+        prefs = slotPrefs(slot);
+        apps = new ArrayList<>();
+        tileIds.clear();
+        bffMissing = false;
+        bffWorked = false;
+        state = State.IDLE;
+    }
+
+    void removeSlot(String slot) {
+        slotPrefs(slot).edit().clear().apply();
+        context.getSharedPreferences("settings-" + slot, Context.MODE_PRIVATE).edit().clear().apply();
+        List<String> l = slots();
+        l.remove(slot);
+        if (l.isEmpty()) l.add("tv");
+        tvs.edit().putString("slots", String.join(",", l)).apply();
+        if (slot.equals(slot())) useSlot(l.get(0));
+    }
+
+    /** Whether Free My TV is on this TV (Home opens it, PC and PS5 can go through it); else Samsung's home. */
+    boolean hasFmt() { return prefs.getBoolean("hasFmt", slot().equals("tv")); }
+
+    /** The TV's own name for an input (from its home screen, e.g. a console's name over HDMI-CEC), or "". */
+    String inputName(int port) { return prefs.getString("inputName" + port, ""); }
+
+    // MARK: - What the phone keeps about the TV
+
+    String host() { return prefs.getString("host", ""); }
+    String tvName() { return prefs.getString("name", "TV"); }
+    String mac() { return prefs.getString("mac", ""); }
+    boolean paired() { return !prefs.getString("token", "").isEmpty(); }
+    State state() { return state; }
+    String detail() { return detail; }
+    List<App> apps() { return apps; }
+
+    void setHost(String host) {
+        if (!host.equals(host())) prefs.edit().putString("host", host).remove("token").apply();
+    }
+
+    void forget() { prefs.edit().clear().apply(); disconnect(); }
+
+    private boolean refusedOnce;
+
+    void addListener(Listener l) { listeners.add(l); }
+    void removeListener(Listener l) { listeners.remove(l); }
+
+    private void setState(State s, String why) {
+        state = s;
+        detail = why == null ? "" : why;
+        main.post(() -> { for (Listener l : listeners) l.onState(s, detail); });
+    }
+
+    // MARK: - Connecting
+
+    /** Connects if not already connected; finds the TV again on the network when its address changed. */
+    void connect() {
+        if (host().isEmpty()) return;
+        if (ws != null && ws.isOpen()) return;
+        final int gen = ++generation;
+        setState(State.CONNECTING, "");
+        net.execute(() -> {
+            if (gen != generation) return;
+            JSONObject info = info(host(), 2500);
+            if (info == null) {
+                // Not answering: off, or a new address from the router. Look for the same TV by its Wi-Fi address.
+                String found = findAgain();
+                if (found != null && !found.equals(host())) {
+                    prefs.edit().putString("host", found).apply();
+                    info = info(found, 2500);
+                }
+            }
+            if (info == null) { setState(State.OFF, "The TV isn't answering. It may be off."); return; }
+            saveInfo(info);
+            JSONObject device = info.optJSONObject("device");
+            if (device != null && "standby".equalsIgnoreCase(device.optString("PowerState"))) {
+                setState(State.OFF, "The TV is in standby.");
+                return;
+            }
+            openSocket(gen);
+        });
+    }
+
+    private void saveInfo(JSONObject info) {
+        JSONObject d = info.optJSONObject("device");
+        SharedPreferences.Editor e = prefs.edit();
+        String name = d != null ? d.optString("name", info.optString("name")) : info.optString("name");
+        if (!name.isEmpty()) e.putString("name", name.replace("[TV] ", ""));
+        if (d != null) {
+            if (!d.optString("wifiMac").isEmpty()) e.putString("mac", d.optString("wifiMac"));
+            if (!d.optString("modelName").isEmpty()) e.putString("model", d.optString("modelName"));
+            if (!d.optString("networkType").isEmpty()) e.putString("netType", d.optString("networkType"));
+            if (!d.optString("id").isEmpty()) e.putString("id", d.optString("id"));
+        }
+        e.apply();
+    }
+
+    private void openSocket(int gen) {
+        String name = Ws.b64(NAME.getBytes(StandardCharsets.UTF_8));
+        String path = "/api/v2/channels/samsung.remote.control?name=" + enc(name);
+        String token = prefs.getString("token", "");
+        if (!token.isEmpty()) path += "&token=" + enc(token);
+        else setState(State.WAITING_FOR_ALLOW, "Accept “Allow” on the TV with its remote.");
+        try {
+            // While the TV asks "Allow?", it may hold its answer until someone chooses: a long wait then.
+            Ws socket = Ws.open(host(), 8002, path, true, token.isEmpty() ? 45000 : 5000, new Ws.Listener() {
+                public void onText(String text) { handle(text, gen); }
+                public void onClosed(String why) {
+                    if (gen != generation) return;
+                    ws = null;
+                    if (state == State.CONNECTED || state == State.WAITING_FOR_ALLOW || state == State.CONNECTING)
+                        setState(State.FAILED, "Connection to the TV lost.");
+                }
+            });
+            if (gen != generation) { socket.close(); return; }
+            ws = socket;
+        } catch (IOException e) {
+            log("connect failed: " + e.getMessage());
+            setState(State.FAILED, "Couldn't connect to the TV (" + e.getMessage() + ").");
+        }
+    }
+
+    private void handle(String text, int gen) {
+        if (gen != generation) return;
+        JSONObject m;
+        try { m = new JSONObject(text); } catch (Exception e) { return; }
+        String event = m.optString("event");
+        JSONObject data = m.optJSONObject("data");
+        log("TV: " + (text.length() > 200 ? text.substring(0, 200) : text));
+        switch (event) {
+            case "ms.channel.connect": {
+                refusedOnce = false;
+                String token = data != null ? data.optString("token") : "";
+                log(token.isEmpty() ? "Connected with the saved permission" : (paired() ? "Connected" : "New permission from the TV (Allow)"));
+                if (!token.isEmpty()) prefs.edit().putString("token", token).apply();
+                setState(State.CONNECTED, "");
+                flushPending();
+                main.removeCallbacks(keepAlive);
+                main.postDelayed(keepAlive, 20_000);
+                requestApps();
+                probeApps();
+                loadTiles();
+                break;
+            }
+            case "ms.channel.unauthorized":
+            case "ms.channel.timeOut": {
+                // 1.21: a TV still starting up can refuse a good token. The first refusal keeps it and tries again
+                // in 4 seconds; only a second one in a row drops it (the TV then asks Allow).
+                boolean had = !prefs.getString("token", "").isEmpty();
+                if (had && !refusedOnce) {
+                    refusedOnce = true;
+                    log("TV refused the saved permission (" + event + "): keeping it, trying again in 4 s");
+                    disconnect();
+                    main.postDelayed(this::connect, 4000);
+                    break;
+                }
+                refusedOnce = false;
+                log("TV refused the permission twice (" + event + "): it will ask Allow again");
+                prefs.edit().remove("token").apply();
+                setState(State.FAILED, "The TV didn't allow the connection. Try again and choose Allow on the TV.");
+                disconnect();
+                break;
+            }
+            case "ms.remote.imeStart": {
+                String t = decode(m.optString("data"));
+                main.post(() -> { for (Listener l : listeners) l.onImeStart(t); });
+                break;
+            }
+            case "ms.remote.imeEnd":
+            case "ms.remote.imeDone":
+                main.post(() -> { for (Listener l : listeners) l.onImeEnd(); });
+                break;
+            case "ed.installedApp.get": {
+                JSONArray list = data != null ? data.optJSONArray("data") : null;
+                if (list == null) break;
+                List<App> out = new ArrayList<>();
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject a = list.optJSONObject(i);
+                    if (a == null) continue;
+                    out.add(new App(a.optString("appId"), a.optString("name"), a.optInt("app_type", 2), a.optString("icon")));
+                }
+                apps = out;
+                main.post(() -> { for (Listener l : listeners) l.onApps(out); });
+                break;
+            }
+            case "ed.apps.icon": {
+                String path = data != null ? data.optString("iconPath") : "";
+                String image = data != null ? data.optString("imageBase64") : "";
+                byte[] bytes = null;
+                try { if (!image.isEmpty()) bytes = java.util.Base64.getDecoder().decode(image); } catch (IllegalArgumentException ignored) {}
+                List<Callback<byte[]>> waiting;
+                synchronized (iconWaiters) { waiting = iconWaiters.remove(path); }
+                if (waiting != null) {
+                    byte[] b = bytes;
+                    main.post(() -> { for (Callback<byte[]> c : waiting) c.done(b); });
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    private static String decode(String maybeB64) {
+        if (maybeB64 == null || maybeB64.isEmpty()) return "";
+        try { return new String(java.util.Base64.getDecoder().decode(maybeB64), StandardCharsets.UTF_8); }
+        catch (IllegalArgumentException e) { return maybeB64; }
+    }
+
+    /** 1.18: lets go of the connection, if this process made one (for the lock-screen controls). */
+    static synchronized void disconnectIfAny() { if (instance != null) instance.disconnect(); }
+
+    void disconnect() {
+        generation++;
+        Ws w = ws;
+        ws = null;
+        if (w != null) net.execute(w::close);
+        if (state != State.OFF) state = State.IDLE;
+    }
+
+    boolean connected() { return state == State.CONNECTED && ws != null && ws.isOpen(); }
+
+    /**
+     * Whether the connection still works, checked when the app comes back: a socket can look open after the phone
+     * slept while the TV has long let it go. Pings, and reconnects at once if no answer comes within 1.2 s. A ping
+     * every 20 s while connected keeps the line from going idle.
+     */
+    void checkAlive() {
+        Ws w = ws;
+        if (w == null || !w.isOpen()) { connect(); return; }
+        if (System.currentTimeMillis() - w.heardAt < 15_000) return;
+        long asked = System.currentTimeMillis();
+        net.execute(() -> {
+            if (!w.ping()) { main.post(this::reconnectNow); return; }
+            main.postDelayed(() -> {
+                if (ws == w && w.heardAt < asked) { log("connection: no answer to a ping, reconnecting"); reconnectNow(); }
+            }, 1200);
+        });
+    }
+
+    private void reconnectNow() {
+        Ws w = ws;
+        generation++;
+        ws = null;
+        if (w != null) net.execute(w::close);
+        state = State.IDLE;
+        connect();
+    }
+
+    private final Runnable keepAlive = new Runnable() {
+        @Override public void run() {
+            Ws w = ws;
+            if (w == null || !w.isOpen() || state != State.CONNECTED) return;
+            net.execute(w::ping);
+            main.postDelayed(this, 20_000);
+        }
+    };
+
+    // MARK: - Sending
+
+    /** Sent while the connection was down: kept a few seconds and sent once it's back, so a press isn't lost. */
+    private final java.util.ArrayDeque<Object[]> pending = new java.util.ArrayDeque<>();
+
+    private void send(JSONObject o) {
+        Ws w = ws;
+        String s = o.toString();
+        if (w == null || !w.isOpen()) {
+            if (!replayable(o)) {
+                log("not sent (no connection): " + describe(o));
+                if (!host().isEmpty() && state != State.CONNECTING && state != State.WAITING_FOR_ALLOW) main.post(this::connect);
+                return;
+            }
+            synchronized (pending) {
+                pending.add(new Object[]{System.currentTimeMillis(), s});
+                while (pending.size() > 20) pending.removeFirst();
+            }
+            if (!host().isEmpty() && state != State.CONNECTING && state != State.WAITING_FOR_ALLOW) main.post(this::connect);
+            return;
+        }
+        net.execute(() -> w.send(s));
+    }
+
+    /**
+     * 1.22: only a plain key press or typed text waits for the connection. A held key (Press, Release), a mouse move,
+     * Power and an input key are dropped: sent seconds late they could leave a key stuck, or turn the TV off or change
+     * its input after you had moved on.
+     */
+    private static boolean replayable(JSONObject o) {
+        JSONObject p = o.optJSONObject("params");
+        if (p == null || !"ms.remote.control".equals(o.optString("method"))) return false;
+        String type = p.optString("TypeOfRemote");
+        if ("SendInputString".equals(type) || "SendInputEnd".equals(type)) return true;
+        if (!"SendRemoteKey".equals(type) || !"Click".equals(p.optString("Cmd"))) return false;
+        String key = p.optString("DataOfCmd");
+        return !key.equals("KEY_POWER") && !key.equals("KEY_POWEROFF") && !key.startsWith("KEY_HDMI");
+    }
+
+    private static String describe(JSONObject o) {
+        JSONObject p = o.optJSONObject("params");
+        if (p == null) return o.optString("method");
+        String key = p.optString("DataOfCmd");
+        return p.optString("TypeOfRemote", p.optString("event")) + (key.isEmpty() || "base64".equals(key) ? "" : " " + p.optString("Cmd") + " " + key);
+    }
+
+    private void flushPending() {
+        Ws w = ws;
+        if (w == null) return;
+        long now = System.currentTimeMillis();
+        List<String> out = new ArrayList<>();
+        synchronized (pending) {
+            for (Object[] o : pending) if (now - (Long) o[0] < 6000) out.add((String) o[1]);
+            pending.clear();
+        }
+        if (!out.isEmpty()) log("sent " + out.size() + " held while reconnecting");
+        for (String s : out) net.execute(() -> w.send(s));
+    }
+
+    private static JSONObject remote(String type, Object... kv) {
+        try {
+            JSONObject p = new JSONObject();
+            for (int i = 0; i + 1 < kv.length; i += 2) p.put((String) kv[i], kv[i + 1]);
+            p.put("TypeOfRemote", type);
+            return new JSONObject().put("method", "ms.remote.control").put("params", p);
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+
+    void key(String key) { send(remote("SendRemoteKey", "Cmd", "Click", "DataOfCmd", key, "Option", "false")); }
+    void press(String key) { send(remote("SendRemoteKey", "Cmd", "Press", "DataOfCmd", key, "Option", "false")); }
+    void release(String key) { send(remote("SendRemoteKey", "Cmd", "Release", "DataOfCmd", key, "Option", "false")); }
+
+    /** The whole text of the TV's search box, as typed so far. */
+    void text(String text) {
+        send(remote("SendInputString", "Cmd", Ws.b64(text.getBytes(StandardCharsets.UTF_8)), "DataOfCmd", "base64"));
+    }
+
+    void textDone() { send(remote("SendInputEnd")); }
+
+    void mouseMove(int dx, int dy) {
+        try {
+            JSONObject pos = new JSONObject().put("x", dx).put("y", dy).put("Time", "0");
+            send(remote("ProcessMouseDevice", "Cmd", "Move", "Position", pos));
+        } catch (Exception ignored) {}
+    }
+
+    void click() { send(remote("ProcessMouseDevice", "Cmd", "LeftClick")); }
+
+    private void emit(String event, JSONObject data) {
+        try {
+            JSONObject p = new JSONObject().put("event", event).put("to", "host");
+            if (data != null) p.put("data", data);
+            log("sent " + event);
+            send(new JSONObject().put("method", "ms.channel.emit").put("params", p));
+        } catch (Exception ignored) {}
+    }
+
+    void requestApps() { emit("ed.installedApp.get", null); }
+
+    /** Opens an app by its Tizen id; type from the TV's list (web apps as DEEP_LINK, the rest NATIVE_LAUNCH). */
+    /**
+     * Opens an app. Samsung's TV server on port 8001 does it (POST /api/v2/applications/<id>), by an app's Smart Hub
+     * number for store apps and by its Tizen id for the others; on the test TV (a Q80C) the remote channel's ed.apps.launch did
+     * nothing. That one is still sent when the server refuses both. done(true) once the TV took it.
+     */
+    void launch(String appId, Callback<Boolean> done) {
+        String h = host();
+        List<String> ids = new ArrayList<>();
+        String hub = HUB_IDS.get(appId);
+        if (hub != null) ids.add(hub);
+        ids.add(appId);
+        side.execute(() -> {
+            boolean ok = false;
+            for (String id : ids) {
+                String r = http("POST", "http://" + h + ":8001/api/v2/applications/" + enc(id), "", null, 3000);
+                log("launch " + id + (r != null ? ": accepted" : ": refused"));
+                if (r != null) { ok = true; break; }
+            }
+            String tile = tileIds.get(appId);
+            if (!ok && tile != null) {
+                try { ok = Boolean.TRUE.equals(withChannel(h, (w, in) -> isOk(request(w, in, "launch.app", new JSONObject().put("requestId", tile), "9")))); }
+                catch (Exception ignored) {}
+                log("launch " + tile + " through the home screen: " + (ok ? "ok" : "refused"));
+            }
+            if (!ok) {
+                int type = 2;
+                for (App a : apps) if (a.id.equals(appId)) { type = a.type; break; }
+                try {
+                    JSONObject d = new JSONObject().put("appId", appId).put("action_type", type == 4 ? "NATIVE_LAUNCH" : "DEEP_LINK").put("metaTag", "");
+                    emit("ed.apps.launch", d);
+                } catch (Exception ignored) {}
+            }
+            boolean result = ok;
+            if (done != null) main.post(() -> done.done(result));
+        });
+    }
+
+    void launch(String appId) { launch(appId, null); }
+
+    /** Store apps' Smart Hub numbers, which the TV's server knows them by (from Free My TV's list). */
+    static final Map<String, String> HUB_IDS = new HashMap<>();
+    static {
+        HUB_IDS.put("org.tizen.netflix-app", "3201907018807");
+        HUB_IDS.put("org.tizen.primevideo", "3201910019365");
+        HUB_IDS.put("9Ur5IzDKqV.TizenYouTube", "111299001912");
+        HUB_IDS.put("MCmYXNxgcu.DisneyPlus", "3201901017640");
+        HUB_IDS.put("rJeHak5zRg.Spotify", "3201606009684");
+        HUB_IDS.put("com.samsung.tv.aria-video", "3201807016597");
+        HUB_IDS.put("IkWsFHtOY9.Stremio", "3202306031311");
+    }
+
+    /**
+     * Apps the TV's server confirms it has, from a list of known ids (the test TV's and common store apps): the remote
+     * channel's full list (ed.installedApp.get) went unanswered on the test TV (a Q80C). Merged with that list if it comes.
+     */
+    void probeApps() {
+        String h = host();
+        // 1.22: on the background lane: a slow list of checks, never counted as a press still going out.
+        background.execute(() -> {
+            List<App> found = new ArrayList<>();
+            String fmt = http("GET", "http://" + h + ":8001/api/v2/applications/" + FREE_MY_TV, null, null, 1500);
+            boolean answers = http("GET", "http://" + h + ":8001/api/v2/", null, null, 1500) != null;
+            // 1.21: a TV just woken from a long sleep can be too slow to answer this in time; one miss used to mark
+            // Free My TV as missing, so Home went to Samsung's home. Now "missing" takes three misses in a row.
+            if (answers) {
+                int miss = fmt != null ? 0 : prefs.getInt("fmtMiss", 0) + 1;
+                SharedPreferences.Editor e = prefs.edit().putInt("fmtMiss", miss);
+                if (fmt != null) e.putBoolean("hasFmt", true);
+                else if (miss >= 3) e.putBoolean("hasFmt", false);
+                e.apply();
+                log("Free My TV on this TV: " + (fmt != null ? "yes" : "no answer (" + miss + " of 3)"));
+            }
+            for (String[] k : KNOWN_APPS) {
+                String body = http("GET", "http://" + h + ":8001/api/v2/applications/" + enc(k[0]), null, null, 1500);
+                if (body == null) continue;
+                String name = k[1];
+                try { String n = new JSONObject(body).optString("name"); if (!n.isEmpty()) name = n; } catch (Exception ignored) {}
+                String id = k.length > 2 ? k[2] : k[0];
+                found.add(new App(id, name, 2, ""));
+            }
+            List<App> merged = merge(apps, found);
+            apps = merged;
+            log("apps the TV confirmed: " + found.size());
+            main.post(() -> { for (Listener l : listeners) l.onApps(merged); });
+        });
+    }
+
+    /** {id the server knows, name, Tizen id if different}. */
+    static final String[][] KNOWN_APPS = {
+        {"NuvioTV001.NuvioTV", "Nuvio TV"}, {"NuvioTV002.Nuvio", "Nuvio Legacy"}, {"xvvl3S1TT1.TizenTubeStandalone", "TizenTube"},
+        {"3201907018807", "Netflix", "org.tizen.netflix-app"}, {"3201910019365", "Prime Video", "org.tizen.primevideo"},
+        {"111299001912", "YouTube", "9Ur5IzDKqV.TizenYouTube"}, {"DiON6xZMEA.disneyplus", "Disney+"}, {"Ggl33q588H.MBC", "Shahid"},
+        {"J5PGJgxrjt.WatchIT", "WATCH IT"}, {"klciSQIYEM.plex", "Plex"}, {"IkWsFHtOY9.Stremio", "Stremio"},
+        {"HEPsqFNie0.tvplusstandalone", "Samsung TV Plus"}, {"3201807016597", "Apple TV", "com.samsung.tv.aria-video"},
+        {"3201606009684", "Spotify", "rJeHak5zRg.Spotify"}, {"org.tizen.browser", "Internet"}, {"WSRedi0001.WorkspaceRedi", "Workspace"},
+        {"25emanual3.emanual", "e-Manual"}, {"3201901017640", "Disney+", "MCmYXNxgcu.DisneyPlus"},
+        {"3202203026799", "Xbox", "GHI3a0zMSx.XboxGamePass"}, {"3202302030097", "Crunchyroll", "OGLLvqej7u.CrunchyrollWebApp"}
+    };
+
+    // MARK: - Connection log (Settings > Connection log), to see what the TV answers
+
+    private final java.util.LinkedList<String> log = new java.util.LinkedList<>();
+
+    void log(String line) {
+        String t = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(new java.util.Date());
+        synchronized (log) {
+            log.add(t + "  " + (line.length() > 300 ? line.substring(0, 300) + "\u2026" : line));
+            while (log.size() > 60) log.removeFirst();
+        }
+    }
+
+    String logText() {
+        synchronized (log) { return String.join("\n", log); }
+    }
+
+    void icon(String path, Callback<byte[]> cb) {
+        if (path == null || path.isEmpty()) { cb.done(null); return; }
+        if (path.startsWith("file:")) {
+            side.execute(() -> {
+                byte[] b = null;
+                try { b = java.nio.file.Files.readAllBytes(new java.io.File(path.substring(5)).toPath()); } catch (Exception ignored) {}
+                byte[] r = b;
+                main.post(() -> cb.done(r));
+            });
+            return;
+        }
+        boolean ask;
+        synchronized (iconWaiters) {
+            List<Callback<byte[]>> l = iconWaiters.get(path);
+            ask = l == null;
+            if (ask) { l = new ArrayList<>(); iconWaiters.put(path, l); }
+            l.add(cb);
+        }
+        if (ask) {
+            try { emit("ed.apps.icon", new JSONObject().put("iconPath", path)); } catch (Exception ignored) {}
+        }
+    }
+
+    // MARK: - Over plain HTTP on port 8001
+
+    static JSONObject info(String host, int timeoutMs) {
+        String body = http("GET", "http://" + host + ":8001/api/v2/", null, null, timeoutMs);
+        if (body == null) return null;
+        try { return new JSONObject(body); } catch (Exception e) { return null; }
+    }
+
+    // MARK: - Inputs, directly (the TV's local SmartThings channel)
+
+    /**
+     * The channel Samsung's SmartThings app uses on the home network (com.samsung.tv.mobilebff, found by the Home
+     * Assistant samsungtv_smart project): get.extsources lists the inputs ("s/source.layer.hdmi@HDMI3") and
+     * launch.extsource switches to one. Where that list is empty (a 2023 Frame), the home screen's tile for the input
+     * does the same through launch.app. No pairing. done(true) once the TV said ok; false sends the caller to Free My
+     * TV's route. A TV that doesn't answer the channel isn't asked again until the app is opened again.
+     */
+    private final ExecutorService bffLane = counted(Executors.newSingleThreadExecutor());
+    private volatile boolean bffMissing, bffWorked;
+
+    void switchInput(int port, Callback<Boolean> done) {
+        String h = host();
+        if (bffMissing && !hasIpControl()) { done.done(false); return; }
+        bffLane.execute(() -> {
+            boolean ok = false;
+            try { ok = switchInputNow(h, port); } catch (Exception e) { log("input channel: " + e); }
+            boolean r = ok;
+            main.post(() -> done.done(r));
+        });
+    }
+
+    void forgetInputChannel() { bffMissing = false; }
+
+    interface ChannelWork<T> { T run(Ws w, java.util.concurrent.BlockingQueue<JSONObject> in) throws Exception; }
+
+    /** Opens the local channel, waits for its greeting, runs the work, closes it. null when the TV didn't answer. */
+    private <T> T withChannel(String h, ChannelWork<T> work) throws Exception {
+        java.util.concurrent.LinkedBlockingQueue<JSONObject> in = new java.util.concurrent.LinkedBlockingQueue<>();
+        Ws.Listener l = new Ws.Listener() {
+            public void onText(String text) {
+                try { in.offer(new JSONObject(text)); } catch (Exception ignored) {}
+            }
+            public void onClosed(String why) { in.offer(new JSONObject()); }
+        };
+        String path = "/api/v2/channels/com.samsung.tv.mobilebff?name=" + enc(Ws.b64(NAME.getBytes(StandardCharsets.UTF_8)));
+        Ws w = null;
+        for (int port2 : new int[]{8002, 8001}) {
+            try { w = Ws.open(h, port2, path, port2 == 8002, 2500, l); log("input channel open on " + port2); break; }
+            catch (IOException e) { log("input channel on " + port2 + ": " + e.getMessage()); }
+        }
+        // A TV that answered before is only busy (waking, or opening an app): asked again next time.
+        if (w == null) { if (!bffWorked) bffMissing = true; return null; }
+        try {
+            if (waitFor(in, null, 3000, "ms.channel.connect") == null) {
+                log("input channel: no greeting");
+                if (!bffWorked) bffMissing = true;
+                return null;
+            }
+            bffWorked = true;
+            return work.run(w, in);
+        } finally {
+            w.close();
+        }
+    }
+
+    // MARK: - IP Control (the TV's "IP Remote" setting)
+
+    /**
+     * Samsung's IP Control for consumer TVs (2020 and newer): JSON-RPC 2.0 over HTTPS on port 1516, opened by
+     * Settings > Connection > Network > Expert Settings > IP Remote. createAccessToken makes the TV ask "Allow?" and
+     * answers {"result":{"AccessToken":…}}; each call then carries it in params. inputSourceControl
+     * {inputSource:"HDMI3"} switches the input. A bad or replaced token answers -32700 or -32010. As documented by
+     * the Q-SYS Samsung plugin (bayside-church) and the Home Assistant SamsungTV Smart fork (TheFab21).
+     */
+    boolean hasIpControl() { return !prefs.getString("ipToken", "").isEmpty(); }
+
+    void pairIpControl(Callback<Boolean> done) {
+        String h = host();
+        side.execute(() -> {
+            JSONObject r = rpc(h, "createAccessToken", null, 35_000);
+            JSONObject res = r == null ? null : r.optJSONObject("result");
+            String token = res == null ? "" : res.optString("AccessToken");
+            if (token.isEmpty()) {
+                log("IP Control: pairing " + (r == null ? "got no answer (IP Remote off?)" : "refused: " + r));
+            } else {
+                prefs.edit().putString("ipToken", token).putInt("ipRefused", 0).apply();
+                log("IP Control: paired");
+                JSONObject st = rpc(h, "getTVStates", new JSONObject(), 3000);
+                log("IP Control: TV states " + st);
+            }
+            boolean ok = !token.isEmpty();
+            main.post(() -> done.done(ok));
+        });
+    }
+
+    /** One JSON-RPC call to the TV's IP Control; the parsed answer, or null when it didn't answer. */
+    private JSONObject rpc(String h, String method, JSONObject params, int timeoutMs) {
+        // 1.19: one call at a time: the TV resets overlapping connections on port 1516 (as the Home Assistant
+        // SamsungTV Smart fork found).
+        synchronized (RPC_LOCK) { return rpcNow(h, method, params, timeoutMs); }
+    }
+
+    private static final Object RPC_LOCK = new Object();
+
+    private JSONObject rpcNow(String h, String method, JSONObject params, int timeoutMs) {
+        javax.net.ssl.HttpsURLConnection c = null;
+        try {
+            JSONObject p = params == null ? null : params;
+            String token = prefs.getString("ipToken", "");
+            if (p != null && !token.isEmpty()) p.put("AccessToken", token);
+            JSONObject body = new JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", method);
+            if (p != null) body.put("params", p);
+            c = (javax.net.ssl.HttpsURLConnection) new URL("https://" + h + ":1516/").openConnection();
+            c.setSSLSocketFactory(trustTv());
+            c.setHostnameVerifier((name, session) -> name.equals(h));   // the TV's own certificate, for its address only
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(Math.min(timeoutMs, 2000));
+            c.setReadTimeout(timeoutMs);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("Accept", "application/json");
+            c.setDoOutput(true);
+            OutputStream o = c.getOutputStream();
+            o.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            o.close();
+            int code = c.getResponseCode();
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            if (in == null) return new JSONObject().put("error", new JSONObject().put("code", code));
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) > 0; ) b.write(buf, 0, n);
+            String t = b.toString("UTF-8").trim();
+            return t.isEmpty() ? new JSONObject() : new JSONObject(t);
+        } catch (Exception e) {
+            log("IP Control: " + method + ": " + e.getClass().getSimpleName() + (e.getMessage() == null ? "" : " " + e.getMessage()));
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static javax.net.ssl.SSLSocketFactory tvSsl;
+
+    private static synchronized javax.net.ssl.SSLSocketFactory trustTv() throws Exception {
+        if (tvSsl == null) {
+            javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLS");
+            ctx.init(null, new javax.net.ssl.TrustManager[]{new javax.net.ssl.X509TrustManager() {
+                public void checkClientTrusted(java.security.cert.X509Certificate[] c, String a) {}
+                public void checkServerTrusted(java.security.cert.X509Certificate[] c, String a) {}
+                public java.security.cert.X509Certificate[] getAcceptedIssuers() { return new java.security.cert.X509Certificate[0]; }
+            }}, null);
+            tvSsl = ctx.getSocketFactory();
+        }
+        return tvSsl;
+    }
+
+    /** true once the TV said it switched; false when not paired or it didn't. */
+    private boolean switchByIpControl(String h, int port) {
+        if (!hasIpControl()) return false;
+        long t0 = System.currentTimeMillis();
+        JSONObject r;
+        try { r = rpc(h, "inputSourceControl", new JSONObject().put("inputSource", "HDMI" + port), 2500); }
+        catch (Exception e) { return false; }
+        long ms = System.currentTimeMillis() - t0;
+        if (r != null && r.has("result")) {
+            if (prefs.getInt("ipRefused", 0) != 0) prefs.edit().putInt("ipRefused", 0).apply();
+            log("IP Control: HDMI" + port + " ok in " + ms + " ms");
+            return true;
+        }
+        JSONObject err = r == null ? null : r.optJSONObject("error");
+        int code = err != null ? err.optInt("code") : r != null ? r.optInt("code") : 0;
+        if (code == -32700 || code == -32010) {
+            // 1.22: one such answer (a TV still starting up can give one) no longer drops the pairing: two in a row do.
+            int bad = prefs.getInt("ipRefused", 0) + 1;
+            if (bad >= 2) {
+                prefs.edit().remove("ipToken").putInt("ipRefused", 0).apply();
+                log("IP Control: the TV refused the pairing twice (" + code + "); pair again in Settings");
+            } else {
+                prefs.edit().putInt("ipRefused", bad).apply();
+                log("IP Control: the TV refused the pairing (" + code + "): keeping it, it counts only if it happens again");
+            }
+        } else {
+            log("IP Control: HDMI" + port + (r == null ? " no answer" : " refused " + r) + " in " + ms + " ms");
+        }
+        return false;
+    }
+
+    /**
+     * 1.18: what the TV says it's showing (getTVStates): inputSource ("HDMI3", "TV"), volume, mute, pictureMode
+     * ("FilmmakerMode"), soundMode. done(null) when not paired or no answer.
+     */
+    void tvStates(Callback<JSONObject> done) {
+        if (!hasIpControl()) { done.done(null); return; }
+        String h = host();
+        background.execute(() -> {
+            JSONObject r = rpc(h, "getTVStates", new JSONObject(), 2500);
+            JSONObject res = r == null ? null : r.optJSONObject("result");
+            main.post(() -> done.done(res));
+        });
+    }
+
+    private boolean switchInputNow(String h, int port) throws Exception {
+        if (switchByIpControl(h, port)) return true;
+        return Boolean.TRUE.equals(switchOnce(h, port));
+    }
+
+    /** true switched; false or null (no greeting) when it didn't. */
+    private Boolean switchOnce(String h, int port) throws Exception {
+        return withChannel(h, (w, in) -> {
+            String want = "HDMI" + port;
+            // The input's id from last time: straight to the switch, without listing first.
+            String known = prefs.getString("input" + port, "");
+            // It answers in under a second when it's free: no answer in 1.5 s means it's busy, so Free My TV's
+            // route goes at once instead of waiting through the lists too.
+            if (!known.isEmpty()) {
+                long t0 = System.currentTimeMillis();
+                JSONObject a = request(w, in, prefs.getBoolean("inputTile" + port, false) ? "launch.app" : "launch.extsource",
+                        new JSONObject().put("requestId", known), "0", 1500);
+                long ms = System.currentTimeMillis() - t0;
+                if (a == null) { log("input channel: " + known + ": no answer in " + ms + " ms"); return false; }
+                if (isOk(a)) { log("input channel: " + known + ": ok in " + ms + " ms"); return true; }
+                log("input channel: " + known + " refused, listing again");
+            }
+            JSONObject a = request(w, in, "get.extsources", null, "1");
+            JSONArray list = a == null ? null : a.optJSONArray("response");
+            log("input channel: get.extsources " + (list == null ? "no answer" : list.length() + " inputs"));
+            if (list == null) return false;
+            String id = list == null ? null : matchInput(list, "sourceId", want);
+            if (id != null) {
+                JSONObject b = request(w, in, "launch.extsource", new JSONObject().put("requestId", id), "2");
+                boolean ok = isOk(b);
+                log("input channel: launch.extsource " + id + (ok ? ": ok" : ": refused " + b));
+                if (ok) { prefs.edit().putString("input" + port, id).putBoolean("inputTile" + port, false).apply(); return true; }
+            }
+            JSONObject t = request(w, in, "get.apptiles", null, "3");
+            JSONArray tiles = t == null ? null : t.optJSONArray("response");
+            log("input channel: get.apptiles " + (tiles == null ? "no answer" : tiles.length() + " tiles"));
+            String tile = tiles == null ? null : matchInput(tiles, "appId", want);
+            if (tile == null) { log("input channel: no " + want + " among them"); return false; }
+            JSONObject c = request(w, in, "launch.app", new JSONObject().put("requestId", tile), "4");
+            boolean ok = isOk(c);
+            log("input channel: launch.app " + tile + (ok ? ": ok" : ": refused " + c));
+            if (ok) prefs.edit().putString("input" + port, tile).putBoolean("inputTile" + port, true).apply();
+            return ok;
+        });
+    }
+
+    // MARK: - The TV's home screen: its apps, their icons, its inputs' names (same channel)
+
+    /** Tizen id (or Smart Hub number) -> the home screen's tile id, to open an app there when the server won't. */
+    private final Map<String, String> tileIds = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Reads the home screen's tiles once per connection: apps with their icons (kept as files), inputs' names. */
+    private final ExecutorService tilesLane = Executors.newSingleThreadExecutor();   // apart: never holds up an input
+
+    void loadTiles() {
+        String h = host(), slot = slot();
+        tilesLane.execute(() -> {
+            try {
+                List<App> found = withChannel(h, (w, in) -> {
+                    JSONObject t = request(w, in, "get.apptiles", null, "t1");
+                    JSONArray tiles = t == null ? null : t.optJSONArray("response");
+                    if (tiles == null) { log("home tiles: no answer"); return null; }
+                    java.io.File dir = new java.io.File(context.getCacheDir(), "icons-" + slot);
+                    dir.mkdirs();
+                    List<App> out = new ArrayList<>();
+                    SharedPreferences.Editor e = prefs.edit();
+                    for (int i = 0; i < tiles.length(); i++) {
+                        JSONObject o = tiles.optJSONObject(i);
+                        if (o == null) continue;
+                        String tileId = o.optString("appId"), title = o.optString("title"), iconPath = o.optString("iconPath");
+                        int at = tileId.indexOf('@');
+                        if (tileId.startsWith("s/source.layer.") && at > 0) {
+                            String rest = tileId.substring(at + 1);
+                            String port = (rest.contains("/") ? rest.substring(0, rest.indexOf('/')) : rest).replaceAll("[^0-9]", "");
+                            if (!port.isEmpty() && !title.isEmpty() && !title.replace(" ", "").equalsIgnoreCase("HDMI" + port))
+                                e.putString("inputName" + port, title);
+                            continue;
+                        }
+                        if (!tileId.startsWith("d/webapp@") || at < 0) continue;
+                        String id = tizenId(tileId.substring(at + 1));
+                        tileIds.put(id, tileId);
+                        String file = "";
+                        if (!iconPath.isEmpty()) {
+                            java.io.File f = new java.io.File(dir, Integer.toHexString(iconPath.hashCode()) + ".png");
+                            if (!f.exists()) {
+                                JSONObject ic = request(w, in, "get.icon", new JSONObject().put("requestId", iconPath), "i" + i);
+                                JSONObject r = ic == null ? null : ic.optJSONObject("response");
+                                String b64 = r == null ? "" : r.optString("base64");
+                                if (!b64.isEmpty()) {
+                                    try { java.nio.file.Files.write(f.toPath(), java.util.Base64.getMimeDecoder().decode(b64)); }
+                                    catch (Exception ignored) {}
+                                }
+                            }
+                            if (f.exists()) file = "file:" + f.getAbsolutePath();
+                        }
+                        out.add(new App(id, title.isEmpty() ? id : title, 2, file));
+                    }
+                    e.apply();
+                    log("home tiles: " + out.size() + " apps");
+                    return out;
+                });
+                if (found == null || !slot.equals(slot())) return;
+                List<App> merged = merge(found, apps);
+                apps = merged;
+                main.post(() -> { for (Listener l : listeners) l.onApps(merged); });
+            } catch (Exception e) {
+                log("home tiles: " + e);
+            }
+        });
+    }
+
+    /** A Smart Hub number as the Tizen id the rest of the remote uses, where known. */
+    private static String tizenId(String id) {
+        for (Map.Entry<String, String> e : HUB_IDS.entrySet()) if (e.getValue().equals(id)) return e.getKey();
+        for (String[] k : KNOWN_APPS) if (k.length > 2 && k[0].equals(id)) return k[2];
+        return id;
+    }
+
+    /** Both lists, each app once: the first list's name and icon win, else the second's icon fills in. */
+    private List<App> merge(List<App> first, List<App> second) {
+        List<App> out = new ArrayList<>(first);
+        for (App b : second) {
+            int at = -1;
+            for (int i = 0; i < out.size(); i++) if (out.get(i).id.equals(b.id)) { at = i; break; }
+            // 1.13: the same app under two ids (the home screen's Smart Hub number, the server's Tizen id) showed
+            // twice (WATCH IT, MBC Shahid): matched by name too, keeping the id the TV's server opens, with the icon.
+            if (at < 0) for (int i = 0; i < out.size(); i++) if (sameName(out.get(i).name, b.name)) { at = i; break; }
+            if (at < 0) { out.add(b); continue; }
+            App a = out.get(at);
+            String icon = a.iconPath.isEmpty() ? b.iconPath : a.iconPath;
+            if (a.id.equals(b.id)) { out.set(at, new App(a.id, a.name, a.type, icon)); continue; }
+            String tile = tileIds.get(a.id);
+            if (tile != null) tileIds.put(b.id, tile);
+            out.set(at, new App(b.id, a.name, b.type, icon));
+        }
+        return out;
+    }
+
+    private static boolean sameName(String x, String y) {
+        String a = x.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
+        String b = y.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
+        return !a.isEmpty() && a.equals(b);
+    }
+
+    /** "s/source.layer.hdmi@HDMI3" or "…@HDMI1/1" for HDMI3 / HDMI1: the part between @ and an optional /. */
+    private static String matchInput(JSONArray items, String key, String want) {
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject o = items.optJSONObject(i);
+            String id = o == null ? "" : o.optString(key);
+            if (!id.startsWith("s/source.layer.")) continue;
+            int at = id.indexOf('@');
+            if (at < 0) continue;
+            String rest = id.substring(at + 1);
+            int slash = rest.indexOf('/');
+            if ((slash < 0 ? rest : rest.substring(0, slash)).equalsIgnoreCase(want)) return id;
+        }
+        return null;
+    }
+
+    private static boolean isOk(JSONObject answer) {
+        JSONObject r = answer == null ? null : answer.optJSONObject("response");
+        return r != null && "ok".equals(r.optString("status"));
+    }
+
+    /** Sends one request on the channel and waits for the answer that carries its seqId (its inner data). */
+    private JSONObject request(Ws w, java.util.concurrent.BlockingQueue<JSONObject> in, String id, JSONObject params, String seq) throws Exception {
+        return request(w, in, id, params, seq, 3000);
+    }
+
+    private JSONObject request(Ws w, java.util.concurrent.BlockingQueue<JSONObject> in, String id, JSONObject params, String seq, long ms) throws Exception {
+        JSONObject inner = new JSONObject().put("version", "0.2").put("id", id).put("seqId", seq)
+                .put("params", params == null ? new JSONObject() : params);
+        JSONObject p = new JSONObject().put("event", "/sec/tv/appdata/mobilebff").put("to", "host").put("data", inner.toString());
+        w.send(new JSONObject().put("method", "ms.channel.emit").put("params", p).toString());
+        return waitFor(in, seq, ms, null);
+    }
+
+    /** The next message with this event, or the next channel answer with this seqId; null on timeout or close. */
+    private static JSONObject waitFor(java.util.concurrent.BlockingQueue<JSONObject> in, String seq, long ms, String event) throws InterruptedException {
+        long end = System.currentTimeMillis() + ms;
+        while (true) {
+            long left = end - System.currentTimeMillis();
+            if (left <= 0) return null;
+            JSONObject m = in.poll(left, TimeUnit.MILLISECONDS);
+            if (m == null || m.length() == 0) return null;
+            if (event != null) {
+                if (event.equals(m.optString("event"))) return m;
+                if (m.optString("event").startsWith("ms.channel.unauthorized") || "ms.error".equals(m.optString("event"))) return null;
+                continue;
+            }
+            Object d = m.opt("data");
+            JSONObject data = d instanceof JSONObject ? (JSONObject) d : null;
+            if (d instanceof String) { try { data = new JSONObject((String) d); } catch (Exception ignored) {} }
+            if (data != null && seq.equals(data.optString("seqId"))) return data;
+        }
+    }
+
+    /** Whether the TV shows this app now: true, false, or null when it doesn't know the id. */
+    void visible(String id, Callback<Boolean> cb) { visible(id, cb, false); }
+
+    void visible(String id, Callback<Boolean> cb, boolean inBackground) {
+        String h = host();
+        (inBackground ? background : side).execute(() -> {
+            Boolean v = null;
+            String body = http("GET", "http://" + h + ":8001/api/v2/applications/" + enc(id), null, null, 1500);
+            if (body != null) {
+                try {
+                    JSONObject o = new JSONObject(body);
+                    if (o.has("visible")) v = o.optBoolean("visible");
+                } catch (Exception ignored) {}
+            }
+            Boolean r = v;
+            main.post(() -> cb.done(r));
+        });
+    }
+
+    static String http(String method, String url, String body, Map<String, String> headers, int timeoutMs) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setRequestMethod(method);
+            c.setConnectTimeout(timeoutMs);
+            c.setReadTimeout(timeoutMs);
+            c.setInstanceFollowRedirects(false);
+            if (headers != null) for (Map.Entry<String, String> h : headers.entrySet()) c.setRequestProperty(h.getKey(), h.getValue());
+            if (body != null) {
+                c.setDoOutput(true);
+                OutputStream o = c.getOutputStream();
+                o.write(body.getBytes(StandardCharsets.UTF_8));
+                o.close();
+            }
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            InputStream in = c.getInputStream();
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) > 0; ) { b.write(buf, 0, n); if (b.size() > 1 << 20) break; }
+            return b.toString("UTF-8");
+        } catch (IOException e) {
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static String enc(String s) {
+        try { return URLEncoder.encode(s, "UTF-8"); } catch (Exception e) { return s; }
+    }
+
+    // MARK: - Power
+
+    /** Turns the TV on over Wi-Fi (its "Power On with Mobile" setting), then connects once it answers. */
+    void wake(Callback<Boolean> done) {
+        String mac = mac();
+        String h = host();
+        side.execute(() -> {
+            // 1.21: after a long sleep the TV's Wi-Fi only listens now and then: a packet every second for up to
+            // 30 seconds (was every 3 s for 20 s), and if the old address stays silent, the TV is looked for again
+            // by its Wi-Fi address (the router may have given it a new one while it was off).
+            log("Wake: magic packets to " + mac + " (" + prefs.getString("netType", "network type unknown") + ")");
+            boolean sent = false;
+            boolean up = false;
+            boolean looked = false;
+            String at = h;
+            // 1.22: timed by the clock. A TV in standby answers at once ("standby"), so 30 rounds took about 6 s, not 30.
+            long start = System.currentTimeMillis();
+            while (!up && System.currentTimeMillis() - start < 30_000) {
+                long round = System.currentTimeMillis();
+                sent |= sendMagic(mac, at);
+                JSONObject info = info(at, 900);
+                if (info == null && !looked && round - start >= 15_000) {
+                    looked = true;
+                    String found = findAgain();
+                    if (found != null && !found.equals(at)) {
+                        log("Wake: the TV answers at a new address, " + found);
+                        prefs.edit().putString("host", found).apply();
+                        at = found;
+                        info = info(at, 900);
+                    }
+                }
+                if (info != null) {
+                    JSONObject d = info.optJSONObject("device");
+                    up = d == null || !"standby".equalsIgnoreCase(d.optString("PowerState"));
+                }
+                long rest = 1000 - (System.currentTimeMillis() - round);
+                if (!up && rest > 0) try { Thread.sleep(rest); } catch (InterruptedException e) { break; }
+            }
+            log("Wake: " + (up ? "the TV is on" : sent ? "no answer in 30 s" : "couldn't send"));
+            boolean ok = up;
+            main.post(() -> done.done(ok));
+        });
+    }
+
+    static boolean sendMagic(String mac, String host) {
+        String hex = mac.replaceAll("[^0-9A-Fa-f]", "");
+        if (hex.length() != 12) return false;
+        byte[] m = new byte[6];
+        for (int i = 0; i < 6; i++) m[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
+        byte[] packet = new byte[6 + 16 * 6];
+        for (int i = 0; i < 6; i++) packet[i] = (byte) 0xFF;
+        for (int i = 0; i < 16; i++) System.arraycopy(m, 0, packet, 6 + i * 6, 6);
+        try (DatagramSocket s = new DatagramSocket()) {
+            s.setBroadcast(true);
+            List<String> targets = new ArrayList<>();
+            targets.add("255.255.255.255");
+            int dot = host.lastIndexOf('.');
+            if (dot > 0) { targets.add(host.substring(0, dot) + ".255"); targets.add(host); }
+            for (String t : targets) for (int port : new int[]{9, 7}) {
+                s.send(new DatagramPacket(packet, packet.length, InetAddress.getByName(t), port));
+            }
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    // MARK: - Finding the TV
+
+    static final class Found {
+        final String host, name, mac;
+        Found(String host, String name, String mac) { this.host = host; this.name = name; this.mac = mac; }
+    }
+
+    /** Samsung TVs on this Wi-Fi: the network's addresses asked on port 8001 (about 3 s for a home network). */
+    static List<Found> discover(String phoneIp) {
+        List<Found> found = new CopyOnWriteArrayList<>();
+        int dot = phoneIp == null ? -1 : phoneIp.lastIndexOf('.');
+        if (dot < 0) return found;
+        String prefix = phoneIp.substring(0, dot + 1);
+        ExecutorService pool = Executors.newFixedThreadPool(48);
+        CountDownLatch all = new CountDownLatch(254);
+        for (int i = 1; i <= 254; i++) {
+            String h = prefix + i;
+            pool.execute(() -> {
+                try {
+                    JSONObject info = info(h, 700);
+                    if (info != null) {
+                        JSONObject d = info.optJSONObject("device");
+                        String type = d != null ? d.optString("type") : "";
+                        if (d != null && (type.contains("TV") || d.has("wifiMac"))) {
+                            found.add(new Found(h, d.optString("name", info.optString("name")).replace("[TV] ", ""), d.optString("wifiMac")));
+                        }
+                    }
+                } finally { all.countDown(); }
+            });
+        }
+        try { all.await(8, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+        pool.shutdownNow();
+        return found;
+    }
+
+    private String findAgain() {
+        String mac = mac();
+        if (mac.isEmpty()) return null;
+        String phone = Net.phoneIp(context);
+        for (Found f : discover(phone)) if (mac.equalsIgnoreCase(f.mac)) return f.host;
+        return null;
+    }
+
+    // MARK: - One-off sends from the background (sleep timer, phone calls)
+
+    /** Connects with the saved token, sends the keys, and closes; for receivers. Blocking: call off the main thread. */
+    static boolean sendOnce(Context c, String... keys) {
+        SharedPreferences p = c.getSharedPreferences("tv", Context.MODE_PRIVATE);
+        String host = p.getString("host", ""), token = p.getString("token", "");
+        if (host.isEmpty() || token.isEmpty()) return false;
+        JSONObject info = info(host, 2000);
+        if (info == null) return false;
+        JSONObject d = info.optJSONObject("device");
+        if (d != null && "standby".equalsIgnoreCase(d.optString("PowerState"))) return false;
+        CountDownLatch ready = new CountDownLatch(1);
+        String name = Ws.b64(NAME.getBytes(StandardCharsets.UTF_8));
+        try {
+            Ws w = Ws.open(host, 8002, "/api/v2/channels/samsung.remote.control?name=" + enc(name) + "&token=" + enc(token), true, 4000,
+                    new Ws.Listener() {
+                        public void onText(String text) { if (text.contains("ms.channel.connect")) ready.countDown(); }
+                        public void onClosed(String why) { ready.countDown(); }
+                    });
+            if (!ready.await(4, TimeUnit.SECONDS) || !w.isOpen()) { w.close(); return false; }
+            for (String k : keys) {
+                w.send(remote("SendRemoteKey", "Cmd", "Click", "DataOfCmd", k, "Option", "false").toString());
+                Thread.sleep(150);
+            }
+            Thread.sleep(300);
+            w.close();
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // MARK: - Volume (the TV's media renderer, UPnP RenderingControl on port 9197)
+
+    private volatile String volumeUrl;
+    /** 1.22: the address volumeUrl was found at; a new address (or another TV) looks it up again. */
+    private volatile String volumeHost;
+
+    /** The TV's volume 0-100, or -1 when the TV doesn't let the phone read it. */
+    void volume(Callback<Integer> cb) {
+        String h = host();
+        side.execute(() -> {
+            int v = -1;
+            String r = soap(h, "GetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel>");
+            if (r != null) {
+                int a = r.indexOf("<CurrentVolume>"), b = r.indexOf("</CurrentVolume>");
+                if (a >= 0 && b > a) try { v = Integer.parseInt(r.substring(a + 15, b).trim()); } catch (NumberFormatException ignored) {}
+            }
+            int out = v;
+            main.post(() -> cb.done(out));
+        });
+    }
+
+    // Volume changes go one at a time, newest first: a quick slide or quick presses only send the level wanted now,
+    // and never arrive out of order.
+    private final ExecutorService volumeLane = counted(Executors.newSingleThreadExecutor());
+    private volatile int volumeWanted = -1;
+    private boolean volumeQueued;
+
+    void setVolume(int v) {
+        String h = host();
+        synchronized (this) {
+            volumeWanted = v;
+            if (volumeQueued) return;
+            volumeQueued = true;
+        }
+        volumeLane.execute(() -> {
+            int sent = -1;
+            while (true) {
+                int want;
+                synchronized (this) {
+                    want = volumeWanted;
+                    if (want == sent) { volumeQueued = false; return; }
+                }
+                soap(h, "SetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>" + want + "</DesiredVolume>");
+                sent = want;
+            }
+        });
+    }
+
+    private String soap(String host, String action, String args) {
+        String url = host.equals(volumeHost) ? volumeUrl : null;
+        if (url == null) {
+            url = "http://" + host + ":9197/upnp/control/RenderingControl1";
+            String desc = http("GET", "http://" + host + ":9197/dmr", null, null, 1500);
+            if (desc != null) {
+                int s = desc.indexOf("RenderingControl");
+                int c = s < 0 ? -1 : desc.indexOf("<controlURL>", s);
+                int e = c < 0 ? -1 : desc.indexOf("</controlURL>", c);
+                if (c > 0 && e > c) {
+                    String path = desc.substring(c + 12, e).trim();
+                    url = "http://" + host + ":9197" + (path.startsWith("/") ? path : "/" + path);
+                }
+            }
+            volumeUrl = url;
+            volumeHost = host;
+        }
+        String envelope = "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
+                "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:" + action +
+                " xmlns:u=\"urn:schemas-upnp-org:service:RenderingControl:1\">" + args + "</u:" + action + "></s:Body></s:Envelope>";
+        Map<String, String> h = new HashMap<>();
+        h.put("Content-Type", "text/xml; charset=\"utf-8\"");
+        h.put("SOAPAction", "\"urn:schemas-upnp-org:service:RenderingControl:1#" + action + "\"");
+        return http("POST", url, envelope, h, 1500);
+    }
+}

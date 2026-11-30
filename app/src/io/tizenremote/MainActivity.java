@@ -1,0 +1,2193 @@
+package io.tizenremote;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.AlertDialog;
+import android.app.PendingIntent;
+import android.bluetooth.BluetoothAdapter;
+import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.RecognizerIntent;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.util.LruCache;
+import android.view.GestureDetector;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Tizen Remote: three screens (Remote, Playing, Apps) under a header with Remote mode, the settings and power.
+ * Home opens Free My TV on the TV directly, so Samsung's home never shows in between.
+ */
+public class MainActivity extends Activity implements Tv.Listener, Views.Remote {
+
+    private static final int SPEECH = 7, PERMISSIONS = 8, BLUETOOTH = 9;
+
+    private Tv tv;
+    private Prefs prefs;
+    private Ui ui;
+    private final Handler h = new Handler(Looper.getMainLooper());
+    private final LruCache<String, Bitmap> icons = new LruCache<>(64);
+
+    private FrameLayout root, pages;
+    private LinearLayout remotePage, playingPage, appsPage;
+    private TextView tvName, tvSub, banner;
+    private LinearLayout bannerBox;
+    private LinearLayout[] tabViews = new LinearLayout[3];
+    private String tab = "remote";
+    private ImageView modeIcon;
+    private FrameLayout modeButton;
+    private Views.Touchpad touchpad;
+    private Views.DPad dpad;
+    private Views.MousePad mousePad;
+    private LinearLayout mouseCover, mouseCoverButtons;
+    private TextView mouseCoverTitle, mouseCoverText;
+    private View volumeRowView;
+    private Hid hid;
+    private String autoApp = "", manualFor = null;
+    private boolean hidTyping;
+    private String typed = "";
+    private FrameLayout padHolder;
+    private LinearLayout padModes;
+    private Views.VolumeBar volumeBar;
+    private TextView volumeNumber, volumeLabel;
+    private LinearLayout quickRow, tileGrid, recentRow;
+    private ImageView playIcon;
+    /** 1.18: whether the app is on screen, and when it last was (the lock-screen controls let go 3 minutes after). */
+    static volatile boolean shown;
+    static volatile long lastShown;
+    private String nowOnTv = "";
+    private View keyboardPanel, allAppsPanel, settingsPanel, setupPanel;
+    private EditText keyboardField;
+    private boolean typingFromTv, settingText;
+    private int pickingTile = -1;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        tv = Tv.get(this);
+        prefs = new Prefs(this);
+        hid = new Hid(this);
+        hid.setListener(s -> onHidState());
+        hid.setTv(tv.slot(), tv.tvName());
+        sensors = (SensorManager) getSystemService(SENSOR_SERVICE);
+        build();
+    }
+
+    /** Builds (or rebuilds, after a theme change) the whole screen. */
+    private void build() {
+        ui = new Ui(this, prefs.theme());
+        setTheme(ui.dark ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
+        Window w = getWindow();
+        w.setStatusBarColor(ui.bg);
+        w.setNavigationBarColor(ui.bg);
+        int flags = 0;
+        if (!ui.dark) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        w.getDecorView().setSystemUiVisibility(flags);
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(ui.bg);
+        root.setFitsSystemWindows(true);
+
+        LinearLayout main = ui.column();
+        main.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(12));
+        root.addView(main, new FrameLayout.LayoutParams(-1, -1));
+
+        main.addView(header());
+        // 1.12: PC, PS5 and Nuvio above the tabs, so the tabs sit between them and the pad: a tap meant for the
+        // pad's mode buttons can't open an app by mistake.
+        // 1.14: the apps in a tray of their own, set apart from the remote below (tabs and pad) by colour and space.
+        LinearLayout tray = ui.column();
+        tray.setBackground(ui.outlined(ui.dark ? 0xFF16161B : 0xFFEEEEF3, 22, ui.line));
+        tray.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
+        quickRow = ui.row();
+        tray.addView(quickRow, new LinearLayout.LayoutParams(-1, ui.dp(52)));
+        main.addView(tray, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 12, 0, 0));
+        tabsBar = tabs();
+        main.addView(tabsBar, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(50)), 0, 16, 0, 0));
+
+        bannerBox = ui.row();
+        bannerBox.setBackground(ui.round(ui.surface, 14));
+        bannerBox.setPadding(ui.dp(14), ui.dp(10), ui.dp(10), ui.dp(10));
+        banner = ui.text("", 13, ui.text2, false);
+        bannerBox.addView(banner, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView retry = ui.text("Retry", 13, ui.accent, true);
+        retry.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
+        retry.setOnClickListener(v -> retry());
+        bannerBox.addView(retry);
+        bannerBox.setVisibility(View.GONE);
+        main.addView(bannerBox, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 10, 0, 0));
+
+        pages = new FrameLayout(this);
+        main.addView(pages, ui.margins(new LinearLayout.LayoutParams(-1, 0, 1), 0, 0, 0, 0));
+        remotePage = remotePage();
+        playingPage = playingPage();
+        appsPage = appsPage();
+        pages.addView(remotePage, new FrameLayout.LayoutParams(-1, -1));
+        pages.addView(playingPage, new FrameLayout.LayoutParams(-1, -1));
+        pages.addView(appsPage, new FrameLayout.LayoutParams(-1, -1));
+        swipeBetween(playingPage);
+        swipeBetween(appsPage);
+
+        setContentView(root);
+        showTab(prefs.tab());
+        refreshTiles();
+        updateRemoteMode();
+    }
+
+    // MARK: - Header
+
+    private View header() {
+        LinearLayout r = ui.row();
+        LinearLayout names = ui.column();
+        tvName = ui.text(tv.tvName(), 20, ui.text, true);
+        tvSub = ui.text("", 12, ui.text3, false);
+        tvSub.setPadding(0, ui.dp(4), 0, 0);
+        names.addView(tvName);
+        names.addView(tvSub);
+        names.setClickable(true);
+        names.setContentDescription("TVs: switch or add one");
+        names.setOnClickListener(v -> showTvs());
+        r.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+
+        modeButton = circle(Icons.REMOTE);
+        modeIcon = (ImageView) modeButton.getChildAt(0);
+        modeButton.setContentDescription("Remote mode");
+        modeButton.setOnClickListener(v -> {
+            prefs.remoteMode(!prefs.remoteMode());
+            tick();
+            updateRemoteMode();
+            toast(prefs.remoteMode() ? "Remote mode on" : "Remote mode off");
+        });
+        r.addView(modeButton, sq(44));
+
+        FrameLayout gear = circle(Icons.GEAR);
+        gear.setContentDescription("Settings");
+        gear.setOnClickListener(v -> showSettings());
+        r.addView(gear, ui.margins(sq(44), 8, 0, 0, 0));
+
+        Views.HoldFrame power = new Views.HoldFrame(this, ui, 22, new int[]{1500, 3000}, new Views.Hold() {
+            public void tap() {
+                if (tv.state() == Tv.State.OFF) wakeUp();
+                else toast("Hold to turn the TV off");
+            }
+            public void stage(int n) {
+                tick();
+                if (n == 2) showSleepTimer();
+            }
+            public void released(int stage) {
+                if (stage == 1) { tv.key("KEY_POWER"); toast("Turning the TV off"); Controls.hide(MainActivity.this); }
+            }
+        });
+        power.setBackground(ui.pressable(ui.surface, 22));
+        ImageView pi = ui.icon(Icons.POWER, ui.text, false, 20);
+        power.addView(pi, new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
+        power.setContentDescription("Power: hold to turn off, keep holding for the sleep timer");
+        r.addView(power, ui.margins(sq(44), 8, 0, 0, 0));
+        return r;
+    }
+
+    private FrameLayout circle(String svg) {
+        FrameLayout f = new FrameLayout(this);
+        f.setBackground(ui.pressable(ui.surface, 22));
+        ImageView i = ui.icon(svg, ui.text, false, 20);
+        f.addView(i, new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
+        f.setClickable(true);
+        return f;
+    }
+
+    private LinearLayout.LayoutParams sq(int dp) { return new LinearLayout.LayoutParams(ui.dp(dp), ui.dp(dp)); }
+
+    private View tabsBar;
+
+    /**
+     * 1.16: on Remote, the tabs and the pad are one block (the tabs' bar runs into the pad, no gap, one colour), set
+     * apart from the apps tray above. On Playing and Apps the bar stands alone.
+     */
+    private void styleTabsBar(boolean joined) {
+        if (tabsBar == null) return;
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setColor(joined ? padColour() : ui.surface);
+        float r = ui.dp(22), b = joined ? 0 : r;
+        g.setCornerRadii(new float[]{r, r, r, r, b, b, b, b});
+        // 1.19: one border round the tabs and the pad together, with a thin line between them (the bar's own bottom
+        // edge; the pad has no top edge), so the two read as parts of one block.
+        int st = ui.dp(1.5f);
+        g.setStroke(st, ui.line);
+        tabsBar.setBackground(g);
+        ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) pages.getLayoutParams();
+        lp.topMargin = joined ? 0 : ui.dp(12);
+        pages.setLayoutParams(lp);
+    }
+
+    private int padColour() { return ui.dark ? 0xFF18181C : 0xFFFFFFFF; }
+
+    private View tabs() {
+        LinearLayout r = ui.row();
+        r.setBackground(ui.round(ui.surface, 16));
+        r.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(4));
+        String[][] t = {{"remote", "Remote", Icons.REMOTE}, {"playing", "Playing", Icons.PLAY}, {"apps", "Apps", Icons.APPS}};
+        for (int i = 0; i < 3; i++) {
+            LinearLayout cell = ui.row();
+            cell.setGravity(Gravity.CENTER);
+            ImageView ic = new ImageView(this);
+            cell.addView(ic, new LinearLayout.LayoutParams(ui.dp(17), ui.dp(17)));
+            TextView v = ui.text(t[i][1], 14, ui.text2, true);
+            v.setPadding(ui.dp(7), 0, 0, 0);
+            cell.addView(v);
+            final String id = t[i][0];
+            cell.setOnClickListener(x -> { showTab(id); tick(); });
+            cell.setTag(t[i]);
+            tabViews[i] = cell;
+            r.addView(cell, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        return r;
+    }
+
+    private void showTab(String id) {
+        tab = id;
+        prefs.tab(id);
+        remotePage.setVisibility("remote".equals(id) ? View.VISIBLE : View.GONE);
+        playingPage.setVisibility("playing".equals(id) ? View.VISIBLE : View.GONE);
+        appsPage.setVisibility("apps".equals(id) ? View.VISIBLE : View.GONE);
+        for (LinearLayout cell : tabViews) {
+            String[] t = (String[]) cell.getTag();
+            boolean on = t[0].equals(id);
+            int fg = on ? (ui.dark ? 0xFF111111 : Color.WHITE) : ui.text2;
+            ((ImageView) cell.getChildAt(0)).setImageDrawable(Icons.of(t[2], fg, t[2].equals(Icons.PLAY)));
+            ((TextView) cell.getChildAt(1)).setTextColor(fg);
+            cell.setBackground(on ? ui.round(ui.dark ? 0xFFF5F5F7 : 0xFF1C1C1E, 16) : null);
+        }
+        styleTabsBar("remote".equals(id));
+    }
+
+    /** Swipe left or right on Playing and Apps to move between the screens. */
+    private void swipeBetween(View page) {
+        GestureDetector g = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onFling(MotionEvent a, MotionEvent b, float vx, float vy) {
+                if (a == null || Math.abs(vx) < Math.abs(vy) * 1.5f || Math.abs(b.getX() - a.getX()) < ui.dp(80)) return false;
+                String[] order = {"remote", "playing", "apps"};
+                int i = java.util.Arrays.asList(order).indexOf(tab) + (vx < 0 ? 1 : -1);
+                if (i >= 0 && i < 3) { showTab(order[i]); return true; }
+                return false;
+            }
+        });
+        page.setOnTouchListener((v, e) -> { g.onTouchEvent(e); return true; });
+        page.setClickable(true);
+    }
+
+    // MARK: - Remote screen
+
+    private LinearLayout remotePage() {
+        LinearLayout p = ui.column();
+
+        padHolder = new FrameLayout(this);
+        android.graphics.drawable.GradientDrawable padBg = new android.graphics.drawable.GradientDrawable();
+        padBg.setColor(padColour());
+        float pr = ui.dp(28);
+        padBg.setCornerRadii(new float[]{0, 0, 0, 0, pr, pr, pr, pr});   // joined to the tabs above it (1.16)
+        int pst = ui.dp(1.5f);
+        padBg.setStroke(pst, ui.line);
+        padHolder.setBackground(new android.graphics.drawable.InsetDrawable(padBg, 0, -pst, 0, 0));   // no top line
+        touchpad = new Views.Touchpad(this, ui, this);
+        touchpad.speed = prefs.touchSpeed();
+        dpad = new Views.DPad(this, ui, this);
+        padHolder.addView(touchpad, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams dp = new FrameLayout.LayoutParams(ui.dp(260), ui.dp(260), Gravity.CENTER);
+        padHolder.addView(dpad, dp);
+        mousePad = new Views.MousePad(this, ui, mouse);
+        mousePad.leftHanded = prefs.leftHanded();
+        mousePad.speed = prefs.mouseSpeed();
+        padHolder.addView(mousePad, new FrameLayout.LayoutParams(-1, -1));
+        padHolder.addView(mouseCover(), new FrameLayout.LayoutParams(-1, -1));
+        padModes = ui.row();
+        padModes.setBackground(ui.round(ui.dark ? 0xFF2A2A30 : 0xFFE9E9EE, 12));
+        padModes.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
+        String[][] modes = {{"touchpad", Icons.TOUCHPAD, "Touchpad"}, {"arrows", Icons.DPAD, "Arrows"}, {"mouse", Icons.MOUSE, "Mouse"}, {"point", Icons.PHONE, "Point: move the phone"}};
+        for (String[] m : modes) {
+            FrameLayout b = new FrameLayout(this);
+            ImageView i = ui.icon(m[1], ui.text2, false, 16);
+            b.addView(i, new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
+            b.setTag(m[0]);
+            b.setContentDescription(m[2]);
+            b.setOnClickListener(v -> {
+                if ("point".equals(m[0]) && (sensors == null || sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE) == null)) {
+                    toast("This phone has no gyroscope, so it can't point");
+                    return;
+                }
+                prefs.padMode(m[0]);
+                manualFor = autoApp;   // a pick by hand holds until the TV changes app
+                applyPadMode();
+                tick();
+                if (Prefs.pointer(m[0]) && !btPermitted()) askBluetooth();
+            });
+            padModes.addView(b, new LinearLayout.LayoutParams(ui.dp(36), ui.dp(30)));
+        }
+        padHolder.addView(padModes, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
+        FrameLayout.LayoutParams ml = (FrameLayout.LayoutParams) padModes.getLayoutParams();
+        ml.gravity = Gravity.TOP | (prefs.leftHanded() ? Gravity.START : Gravity.END);
+        ml.setMargins(ui.dp(10), ui.dp(10), ui.dp(10), 0);
+        // Inverted scrolling (for those used to it), at the other top corner; shown in Mouse and Point modes.
+        invertButton = ui.text("\u21C5  Invert", 12, ui.text2, true);
+        invertButton.setGravity(Gravity.CENTER);
+        invertButton.setPadding(ui.dp(10), 0, ui.dp(10), 0);
+        invertButton.setContentDescription("Invert scrolling");
+        invertButton.setOnClickListener(v -> {
+            prefs.set("invertScroll", !prefs.invertScroll());
+            updateInvertButton();
+            tick();
+            toast(prefs.invertScroll() ? "Scrolling inverted" : "Scrolling follows your fingers");
+        });
+        FrameLayout.LayoutParams il = new FrameLayout.LayoutParams(-2, ui.dp(36),
+                Gravity.TOP | (prefs.leftHanded() ? Gravity.END : Gravity.START));
+        il.setMargins(ui.dp(10), ui.dp(10), ui.dp(10), 0);
+        padHolder.addView(invertButton, il);
+        updateInvertButton();
+        p.addView(padHolder, new LinearLayout.LayoutParams(-1, 0, 1));
+        applyPadMode();
+
+        volumeRowView = volumeRow();
+        p.addView(volumeRowView, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(60)), 0, 12, 0, 0));
+
+        // Keyboard | Home | Back: Back under a right thumb; the left-handed setting flips the row.
+        LinearLayout bottom = ui.row();
+        LinearLayout back = ui.button(Icons.BACK, "Back", ui.surface, ui.text);
+        back.setOnClickListener(v -> { tv.key("KEY_RETURN"); tick(); });
+        LinearLayout kb = ui.button(Icons.KEYBOARD, "Keyboard", ui.surface, ui.text);
+        kb.setOnClickListener(v -> showKeyboard("", false));
+        boolean left = prefs.leftHanded();
+        bottom.addView(left ? back : kb, Ui.weight(1, ui.dp(66)));
+        bottom.addView(homeButton(), ui.margins(Ui.weight(1.3f, ui.dp(66)), 10, 0, 10, 0));
+        bottom.addView(left ? kb : back, Ui.weight(1, ui.dp(66)));
+        p.addView(bottom, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(66)), 0, 12, 0, 0));
+        return p;
+    }
+
+    private View homeButton() {
+        Views.HoldFrame home = new Views.HoldFrame(this, ui, 20, new int[]{prefs.homeHoldMs()}, new Views.Hold() {
+            public void tap() { goHome(); }
+            public void stage(int n) { tick(); tv.key("KEY_HOME"); toast("Samsung's home"); }
+            public void released(int stage) {}
+        });
+        home.setBackground(ui.pressable(ui.accent, 20));
+        LinearLayout inner = ui.column();
+        inner.setGravity(Gravity.CENTER);
+        inner.addView(ui.icon(Icons.HOME, Color.WHITE, false, 24));
+        TextView t = ui.text("Home", 12, Color.WHITE, true);
+        t.setPadding(0, ui.dp(4), 0, 0);
+        inner.addView(t, new LinearLayout.LayoutParams(-2, -2));
+        home.addView(inner, new FrameLayout.LayoutParams(-1, -1));
+        home.setContentDescription("Home: Free My TV. Hold for Samsung's home");
+        return home;
+    }
+
+    private TextView invertButton;
+
+    private void updateInvertButton() {
+        if (invertButton == null) return;
+        boolean on = prefs.invertScroll();
+        invertButton.setBackground(ui.round(on ? ui.accent : (ui.dark ? 0xFF2A2A30 : 0xFFE9E9EE), 12));
+        invertButton.setTextColor(on ? Color.WHITE : ui.text2);
+    }
+
+    private void applyPadMode() {
+        String m = prefs.padMode();
+        boolean isMouse = Prefs.pointer(m);
+        if (invertButton != null) invertButton.setVisibility(isMouse ? View.VISIBLE : View.GONE);
+        touchpad.setVisibility("touchpad".equals(m) ? View.VISIBLE : View.GONE);
+        dpad.setVisibility("arrows".equals(m) ? View.VISIBLE : View.GONE);
+        mousePad.setVisibility(isMouse ? View.VISIBLE : View.GONE);
+        mousePad.point = "point".equals(m);
+        updateShakeWatch();
+        touchpad.pointer = false;
+        touchpad.hint = prefs.hintsSeen() ? "" : "Swipe to move · Tap = OK · Hold a swipe = keep moving\nDouble-tap = pause · Two fingers = volume";
+        mousePad.hint = prefs.hintsSeen() ? "" : mousePad.point
+                ? "Thumb down + move the phone = point · Tap = click\nShake = cursor to the middle · Two fingers = scroll"
+                : "Slide = move · Tap = click · Hold still = hold OK\nTwo fingers = scroll · Two-finger tap = right click";
+        touchpad.invalidate();
+        mousePad.invalidate();
+        if (volumeRowView != null) {
+            // The pad reaches further down in Mouse mode.
+            ViewGroup.LayoutParams lp = volumeRowView.getLayoutParams();
+            if (lp != null) { lp.height = ui.dp(isMouse ? 48 : 60); volumeRowView.setLayoutParams(lp); }
+        }
+        updateMouseCover();
+        for (int i = 0; i < padModes.getChildCount(); i++) {
+            View b = padModes.getChildAt(i);
+            boolean on = m.equals(b.getTag());
+            b.setBackground(on ? ui.round(ui.dark ? 0xFF45454D : 0xFFFFFFFF, 9) : null);
+            ((Icons.IconDrawable) ((ImageView) ((FrameLayout) b).getChildAt(0)).getDrawable()).setColor(on ? ui.text : ui.text3);
+        }
+    }
+
+    private View volumeRow() {
+        LinearLayout r = ui.row();
+        r.setBackground(ui.round(ui.surface, 20));
+        r.setPadding(ui.dp(6), 0, ui.dp(6), 0);
+        FrameLayout down = circleFlat(Icons.VOL_DOWN);
+        down.setContentDescription("Volume down; hold to mute");
+        down.setOnClickListener(v -> { stepVolume(-1); tick(); });
+        down.setOnLongClickListener(v -> { tv.key("KEY_MUTE"); tick(); toast("Mute"); return true; });
+        r.addView(down, sq(48));
+        FrameLayout mid = new FrameLayout(this);
+        volumeBar = new Views.VolumeBar(this, ui, level -> { tv.setVolume(level); volumeNumber.setText(String.valueOf(level)); });
+        mid.addView(volumeBar, new FrameLayout.LayoutParams(-1, -1));
+        volumeLabel = ui.text("VOLUME", 12, ui.text3, true);
+        mid.addView(volumeLabel, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        r.addView(mid, new LinearLayout.LayoutParams(0, -1, 1));
+        volumeNumber = ui.text("", 14, ui.text, true);
+        volumeNumber.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        r.addView(volumeNumber, new LinearLayout.LayoutParams(ui.dp(34), -1));
+        FrameLayout up = circleFlat(Icons.VOL_UP);
+        up.setContentDescription("Volume up");
+        up.setOnClickListener(v -> { stepVolume(1); tick(); });
+        r.addView(up, sq(48));
+        return r;
+    }
+
+    private FrameLayout circleFlat(String svg) {
+        FrameLayout f = new FrameLayout(this);
+        f.setBackground(ui.pressable(ui.surface, 24));
+        f.addView(ui.icon(svg, ui.text, false, 22), new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
+        f.setClickable(true);
+        return f;
+    }
+
+    /**
+     * The phone's volume buttons: a few steps a press (Settings). With the TV's level known it's set in one go; else the
+     * TV's volume key is sent that many times.
+     */
+    private void stepVolume(int dir) {
+        int step = prefs.volumeStep();
+        if (volumeBar.level >= 0) {
+            int to = Math.max(0, Math.min(100, volumeBar.level + dir * step));
+            tv.setVolume(to);
+            nudgeVolume(to - volumeBar.level);
+        } else {
+            for (int i = 0; i < step; i++) tv.key(dir > 0 ? "KEY_VOLUP" : "KEY_VOLDOWN");
+        }
+    }
+
+    private void nudgeVolume(int d) {
+        if (volumeBar.level < 0) return;
+        volumeBar.level = Math.max(0, Math.min(100, volumeBar.level + d));
+        volumeBar.invalidate();
+        volumeNumber.setText(String.valueOf(volumeBar.level));
+        h.removeCallbacks(readVolume);
+        h.postDelayed(readVolume, 900);
+    }
+
+    private final Runnable readVolume = () -> tv.volume(v -> {
+        volumeBar.level = v;
+        volumeBar.invalidate();
+        volumeLabel.setVisibility(v < 0 ? View.VISIBLE : View.GONE);
+        volumeNumber.setText(v < 0 ? "" : String.valueOf(v));
+    });
+
+    // MARK: - Playing screen
+
+    private LinearLayout playingPage() {
+        LinearLayout p = ui.column();
+        p.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout big = ui.row();
+        big.setGravity(Gravity.CENTER);
+        big.addView(skipButton(Icons.REWIND, "Back", "KEY_LEFT"), sq(92));
+        FrameLayout play = new FrameLayout(this);
+        play.setBackground(ui.pressable(ui.dark ? 0xFFF5F5F7 : 0xFF1C1C1E, 62));
+        playIcon = ui.icon(Icons.PAUSE, ui.dark ? 0xFF111111 : Color.WHITE, true, 44);
+        play.addView(playIcon, new FrameLayout.LayoutParams(ui.dp(44), ui.dp(44), Gravity.CENTER));
+        play.setClickable(true);
+        play.setContentDescription("Pause or play");
+        play.setOnClickListener(v -> playPause());
+        big.addView(play, ui.margins(sq(124), 22, 0, 22, 0));
+        big.addView(skipButton(Icons.FORWARD, "Forward", "KEY_RIGHT"), sq(92));
+        p.addView(big, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 24, 0, 0));
+
+        Views.Scrub scrub = new Views.Scrub(this, ui, this);
+        scrub.setBackground(ui.outlined(ui.dark ? 0xFF18181C : 0xFFFFFFFF, 24, ui.line));
+        p.addView(scrub, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(120)), 0, 28, 0, 0));
+
+        LinearLayout opts = ui.row();
+        LinearLayout controls = ui.button(Icons.CONTROLS, "Show controls", ui.surface, ui.text);
+        controls.setOnClickListener(v -> { tv.key("KEY_UP"); tick(); });
+        opts.addView(controls, Ui.weight(1, ui.dp(70)));
+        LinearLayout ok = ui.button(Icons.SKIP, "OK / Skip intro", ui.surface, ui.text);
+        ok.setOnClickListener(v -> { tv.key("KEY_ENTER"); tick(); });
+        opts.addView(ok, ui.margins(Ui.weight(1, ui.dp(70)), 10, 0, 0, 0));
+        p.addView(opts, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(70)), 0, 16, 0, 0));
+
+        LinearLayout bottom = ui.row();
+        LinearLayout back = ui.button(Icons.BACK, "Back", ui.surface, ui.text);
+        back.setOnClickListener(v -> { tv.key("KEY_RETURN"); tick(); });
+        bottom.addView(back, Ui.weight(1, ui.dp(62)));
+        LinearLayout vol = ui.row();
+        vol.setBackground(ui.round(ui.surface, 20));
+        FrameLayout down = circleFlat(Icons.VOL_DOWN);
+        down.setOnClickListener(v -> { tv.key("KEY_VOLDOWN"); tick(); });
+        vol.addView(down, sq(52));
+        TextView lbl = ui.text("VOLUME", 12, ui.text3, true);
+        lbl.setGravity(Gravity.CENTER);
+        vol.addView(lbl, new LinearLayout.LayoutParams(0, -2, 1));
+        FrameLayout up = circleFlat(Icons.VOL_UP);
+        up.setOnClickListener(v -> { tv.key("KEY_VOLUP"); tick(); });
+        vol.addView(up, sq(52));
+        bottom.addView(vol, ui.margins(Ui.weight(2, ui.dp(62)), 10, 0, 0, 0));
+        p.addView(bottom, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(62)), 0, 16, 0, 0));
+        return p;
+    }
+
+    private View skipButton(String svg, String label, String key) {
+        LinearLayout b = ui.button(svg, label, ui.surface, ui.text);
+        b.setBackground(ui.pressable(ui.surface, 46));
+        Runnable[] rep = new Runnable[1];
+        rep[0] = () -> { tv.key(key); tick(); h.postDelayed(rep[0], 160); };
+        b.setOnTouchListener((v, e) -> {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { v.setPressed(true); tv.key(key); tick(); h.postDelayed(rep[0], 450); }
+            else if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) { v.setPressed(false); h.removeCallbacks(rep[0]); }
+            return true;
+        });
+        return b;
+    }
+
+    // MARK: - Apps screen
+
+    private LinearLayout appsPage() {
+        ScrollView s = new ScrollView(this);
+        LinearLayout p = ui.column();
+        tileGrid = ui.column();
+        p.addView(tileGrid);
+        TextView rl = ui.text("RECENT", 12, ui.text3, true);
+        rl.setLetterSpacing(0.06f);
+        p.addView(rl, ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 20, 0, 10));
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        recentRow = ui.row();
+        hs.addView(recentRow);
+        p.addView(hs, new LinearLayout.LayoutParams(-1, ui.dp(46)));
+        LinearLayout all = ui.row();
+        all.setBackground(ui.pressable(ui.surface, 18));
+        all.setPadding(ui.dp(18), 0, ui.dp(14), 0);
+        all.addView(ui.icon(Icons.APPS, ui.text, false, 20));
+        TextView at = ui.text("All apps on the TV", 15, ui.text, true);
+        at.setPadding(ui.dp(12), 0, 0, 0);
+        all.addView(at, new LinearLayout.LayoutParams(0, -2, 1));
+        all.addView(ui.icon(Icons.CHEVRON, ui.text2, false, 18));
+        all.setClickable(true);
+        all.setOnClickListener(v -> showAllApps(-1));
+        p.addView(all, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(56)), 0, 16, 0, 0));
+        TextView hint = ui.text("Hold a tile to change it", 12, ui.text3, false);
+        hint.setGravity(Gravity.CENTER);
+        p.addView(hint, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 12, 0, 0));
+        s.addView(p);
+        LinearLayout wrap = ui.column();
+        wrap.addView(s, new LinearLayout.LayoutParams(-1, -1));
+        return wrap;
+    }
+
+    private static String idOf(String entry) { int i = entry.indexOf('|'); return i < 0 ? entry : entry.substring(0, i); }
+    private static String nameOf(String entry) { int i = entry.indexOf('|'); return i < 0 ? entry : entry.substring(i + 1); }
+
+    private void refreshTiles() {
+        List<String> tiles = prefs.tiles();
+        quickRow.removeAllViews();
+        for (int i = 0; i < 3; i++) {
+            View q = tileView(tiles.get(i), i, true);
+            quickRow.addView(q, ui.margins(new LinearLayout.LayoutParams(0, -1, 1), i == 0 ? 0 : 8, 0, 0, 0));
+        }
+        tileGrid.removeAllViews();
+        for (int row = 0; row < 3; row++) {
+            LinearLayout r = ui.row();
+            for (int col = 0; col < 2; col++) {
+                int i = row * 2 + col;
+                r.addView(tileView(tiles.get(i), i, false), ui.margins(new LinearLayout.LayoutParams(0, ui.dp(70), 1), col == 0 ? 0 : 10, 0, 0, 0));
+            }
+            tileGrid.addView(r, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(70)), 0, row == 0 ? 0 : 10, 0, 0));
+        }
+        recentRow.removeAllViews();
+        String last = prefs.lastApp();
+        if (!last.isEmpty()) recentRow.addView(chip("Continue " + nameOf(last), true, v -> open(last)));
+        List<String> tileIds = new ArrayList<>();
+        for (String t : tiles) tileIds.add(idOf(t));
+        for (String e : prefs.recent()) {
+            if (tileIds.contains(idOf(e)) || e.equals(last)) continue;
+            recentRow.addView(chip(nameOf(e), false, v -> open(e)));
+        }
+        if (recentRow.getChildCount() == 0) {
+            TextView none = ui.text("Apps you open from here show up here", 13, ui.text3, false);
+            none.setPadding(ui.dp(6), ui.dp(14), 0, 0);
+            recentRow.addView(none);
+        }
+    }
+
+    private TextView chip(String label, boolean strong, View.OnClickListener l) {
+        TextView c = ui.text(label, 13, strong ? ui.accentText : ui.text, true);
+        c.setGravity(Gravity.CENTER);
+        c.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+        c.setBackground(ui.pressable(strong ? ui.accent : ui.surface, 14));
+        c.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, ui.dp(38));
+        lp.setMargins(0, 0, ui.dp(8), 0);
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    /** A tile: the app's own icon on the left (a screen or a game controller for the inputs), its name on the right. */
+    private View tileView(String entry, int index, boolean quick) {
+        String id = idOf(entry), name = nameOf(entry);
+        // An input still called "HDMI n": the TV's own name for it, where it has one (a console's, over HDMI-CEC).
+        if (id.startsWith("input:") && name.replace(" ", "").equalsIgnoreCase("HDMI" + id.substring(6))) {
+            try { String n = tv.inputName(Integer.parseInt(id.substring(6))); if (!n.isEmpty()) name = n; } catch (NumberFormatException ignored) {}
+        }
+        boolean current = !nowOnTv.isEmpty() && nowOnTv.equals(id);
+        LinearLayout t = ui.row();
+        t.setBackground(current ? rippleOutlined(ui.accentSoft, ui.accent) : rippleOutlined(ui.surface, ui.line));
+        t.setPadding(ui.dp(quick ? 8 : 12), 0, ui.dp(8), 0);
+        FrameLayout ib = new FrameLayout(this);
+        int boxColor = id.equals("input:4") ? 0xFF0A4FBF : id.startsWith("input:") ? 0xFF48484F : 0x00000000;
+        int box = quick ? 32 : 44;
+        ImageView img = new ImageView(this);
+        if (id.startsWith("input:")) {
+            ib.setBackground(ui.round(boxColor, quick ? 10 : 12));
+            img.setImageDrawable(Icons.of(id.equals("input:4") ? Icons.GAMEPAD : Icons.MONITOR, Color.WHITE, false));
+            ib.addView(img, new FrameLayout.LayoutParams(ui.dp(quick ? 18 : 24), ui.dp(quick ? 18 : 24), Gravity.CENTER));
+        } else {
+            ib.setBackground(ui.round(ui.surface2, quick ? 10 : 12));
+            img.setImageDrawable(Icons.of(Icons.APP, ui.text2, false));
+            ib.addView(img, new FrameLayout.LayoutParams(ui.dp(quick ? 18 : 24), ui.dp(quick ? 18 : 24), Gravity.CENTER));
+            loadIcon(id, bmp -> {
+                ib.setBackground(null);
+                img.setImageDrawable(new BitmapDrawable(getResources(), bmp));
+                img.setLayoutParams(new FrameLayout.LayoutParams(ui.dp(box), ui.dp(box), Gravity.CENTER));
+                img.setClipToOutline(true);
+                img.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                    @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), ui.dp(quick ? 10 : 12)); }
+                });
+            });
+        }
+        t.addView(ib, new LinearLayout.LayoutParams(ui.dp(box), ui.dp(box)));
+        LinearLayout names = ui.column();
+        names.setPadding(ui.dp(quick ? 8 : 12), 0, 0, 0);
+        TextView n = ui.text(name, quick ? 14 : 15, ui.text, true);
+        n.setSingleLine(true);
+        n.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        names.addView(n);
+        if (!quick) {
+            String detail = current ? "On the TV now" : id.startsWith("input:") ? "HDMI " + id.substring(6) : "";
+            if (!detail.isEmpty()) {
+                TextView d = ui.text(detail, 12, ui.text3, false);
+                d.setPadding(0, ui.dp(3), 0, 0);
+                names.addView(d);
+            }
+        }
+        t.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+        t.setClickable(true);
+        t.setContentDescription(name);
+        t.setOnClickListener(v -> { tick(); open(entry); });
+        t.setOnLongClickListener(v -> { tick(); showAllApps(index); return true; });
+        return t;
+    }
+
+    private Drawable rippleOutlined(int fill, int stroke) {
+        int ripple = ui.dark ? 0x33FFFFFF : 0x22000000;
+        return new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(ripple), ui.outlined(fill, 16, stroke), ui.round(Color.WHITE, 16));
+    }
+
+    /** The TV's own icon for an app, once the TV has listed its apps; kept for this run. */
+    private void loadIcon(String id, Tv.Callback<Bitmap> cb) {
+        Bitmap cached = icons.get(id);
+        if (cached != null) { cb.done(cached); return; }
+        String path = null;
+        for (Tv.App a : tv.apps()) if (a.id.equals(id)) { path = a.iconPath; break; }
+        if (path == null || path.isEmpty()) { bundledIcon(id, cb); return; }
+        tv.icon(path, bytes -> {
+            Bitmap b = bytes == null ? null : BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            if (b == null) { bundledIcon(id, cb); return; }
+            icons.put(id, b);
+            cb.done(b);
+        });
+    }
+
+    /**
+     * 1.11: the app's logo kept in the remote, for when the TV doesn't hand over its own icon (its home-screen
+     * channel often doesn't answer on the test TV (a Q80C)). From Free My TV's icons (Simple Icons, CC0, and Nuvio's own).
+     */
+    private void bundledIcon(String id, Tv.Callback<Bitmap> cb) {
+        int res = 0;
+        String i = id.toLowerCase(java.util.Locale.ROOT);
+        if (i.contains("nuvio")) res = R.drawable.logo_nuvio;
+        else if (i.contains("netflix") || i.equals("3201907018807")) res = R.drawable.logo_netflix;
+        else if (i.contains("primevideo") || i.equals("3201910019365")) res = R.drawable.logo_prime;
+        else if (i.contains("youtube") || i.contains("tizentube") || i.equals("111299001912")) res = R.drawable.logo_youtube;
+        else if (i.contains("aria-video") || i.equals("3201807016597")) res = R.drawable.logo_appletv;
+        else if (i.contains("spotify") || i.equals("3201606009684")) res = R.drawable.logo_spotify;
+        else if (i.contains("plex")) res = R.drawable.logo_plex;
+        else if (i.contains("crunchyroll") || i.equals("3202302030097")) res = R.drawable.logo_crunchyroll;
+        else if (i.contains("hbomax") || i.contains(".max")) res = R.drawable.logo_max;
+        if (res == 0) return;
+        Bitmap b = BitmapFactory.decodeResource(getResources(), res);
+        if (b == null) return;
+        icons.put(id, b);
+        cb.done(b);
+    }
+
+    /** Opens a tile or a recent entry: an input (HDMI) or an app (1.18: the same as the widget's and lock screen's). */
+    private void open(String entry) {
+        String id = idOf(entry);
+        if (!tv.connected()) { toast("Not connected to the TV"); return; }
+        nowOnTv = id;
+        if (id.startsWith("input:")) {
+            Actions.openInput(this, id, this::toast);
+            prefs.opened(entry);
+        } else {
+            Actions.open(this, entry, this::toast);
+        }
+        refreshTiles();
+    }
+
+    private void goHome() {
+        tick();
+        if (!tv.connected()) { toast("Not connected to the TV"); return; }
+        if (!nowOnTv.isEmpty() && !nowOnTv.startsWith("input:")) {
+            for (String e : prefs.recent()) if (idOf(e).equals(nowOnTv)) { prefs.lastApp(e); break; }
+        }
+        if (!tv.hasFmt()) {   // a TV without Free My TV: its own home
+            tv.key("KEY_HOME");
+            nowOnTv = "";
+            h.postDelayed(this::refreshTiles, 300);
+            return;
+        }
+        // 1.21: if Free My TV doesn't open, Samsung's home instead of a dead button.
+        tv.launch(Tv.FREE_MY_TV, ok -> { if (!ok) { tv.key("KEY_HOME"); toast("Free My TV didn't open: Samsung's home instead"); } });
+        nowOnTv = Tv.FREE_MY_TV;
+        h.postDelayed(this::refreshTiles, 300);
+    }
+
+    // MARK: - All apps (also the tile picker)
+
+    private void showAllApps(int forTile) {
+        pickingTile = forTile;
+        closePanel(allAppsPanel);
+        LinearLayout p = ui.column();
+        p.setBackgroundColor(ui.bg);
+        p.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), 0);
+        LinearLayout head = ui.row();
+        FrameLayout back = circle(Icons.LEFT);
+        back.setOnClickListener(v -> closePanel(allAppsPanel));
+        head.addView(back, sq(44));
+        TextView title = ui.text(forTile >= 0 ? "Choose tile " + (forTile + 1) : "All apps on the TV", 20, ui.text, true);
+        title.setPadding(ui.dp(14), 0, 0, 0);
+        head.addView(title);
+        p.addView(head);
+        EditText search = new EditText(this);
+        search.setHint("Search apps");
+        search.setSingleLine(true);
+        search.setTextColor(ui.text);
+        search.setHintTextColor(ui.text3);
+        search.setBackground(ui.round(ui.surface, 14));
+        search.setPadding(ui.dp(14), 0, ui.dp(14), 0);
+        p.addView(search, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(46)), 0, 14, 0, 8));
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = ui.column();
+        sv.addView(list);
+        p.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        Runnable fill = () -> fillAppList(list, search.getText().toString());
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            public void afterTextChanged(Editable s) { fill.run(); }
+        });
+        fill.run();
+        if (tv.connected()) tv.requestApps();
+        allAppsPanel = p;
+        root.addView(p, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void fillAppList(LinearLayout list, String q) {
+        list.removeAllViews();
+        List<String[]> entries = new ArrayList<>();
+        if (pickingTile >= 0) for (int i = 1; i <= 4; i++) entries.add(new String[]{"input:" + i, "HDMI " + i});
+        for (Tv.App a : tv.apps()) if (!a.id.equals(Tv.FREE_MY_TV)) entries.add(new String[]{a.id, a.name});
+        Collections.sort(entries, (a, b) -> a[1].compareToIgnoreCase(b[1]));
+        String ql = q.trim().toLowerCase(Locale.ROOT);
+        char letter = 0;
+        for (String[] e : entries) {
+            if (!ql.isEmpty() && !e[1].toLowerCase(Locale.ROOT).contains(ql)) continue;
+            char first = e[1].isEmpty() ? '#' : Character.toUpperCase(e[1].charAt(0));
+            if (first != letter && ql.isEmpty()) {
+                letter = first;
+                TextView l = ui.text(String.valueOf(first), 12, ui.text3, true);
+                l.setPadding(ui.dp(6), ui.dp(14), 0, ui.dp(4));
+                list.addView(l);
+            }
+            LinearLayout row = ui.row();
+            row.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), ui.dp(8));
+            row.setBackground(ui.pressable(ui.bg, 12));
+            FrameLayout ib = new FrameLayout(this);
+            ib.setBackground(ui.round(ui.surface2, 11));
+            ImageView img = new ImageView(this);
+            boolean input = e[0].startsWith("input:");
+            img.setImageDrawable(Icons.of(input ? Icons.MONITOR : Icons.APP, ui.text2, false));
+            ib.addView(img, new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
+            if (!input) loadIcon(e[0], bmp -> {
+                img.setImageDrawable(new BitmapDrawable(getResources(), bmp));
+                img.setLayoutParams(new FrameLayout.LayoutParams(ui.dp(40), ui.dp(40), Gravity.CENTER));
+            });
+            row.addView(ib, sq(40));
+            TextView n = ui.text(e[1], 16, ui.text, false);
+            n.setPadding(ui.dp(14), 0, 0, 0);
+            row.addView(n, new LinearLayout.LayoutParams(0, -2, 1));
+            row.setClickable(true);
+            row.setOnClickListener(v -> {
+                String entry = e[0] + "|" + e[1];
+                if (pickingTile >= 0) { prefs.tile(pickingTile, entry); refreshTiles(); toast(e[1] + " is now tile " + (pickingTile + 1)); }
+                else open(entry);
+                closePanel(allAppsPanel);
+            });
+            list.addView(row);
+        }
+        if (list.getChildCount() == 0) {
+            TextView none = ui.text(tv.connected() ? "Asking the TV for its apps…" : "Connect to the TV to see its apps.", 14, ui.text3, false);
+            none.setPadding(ui.dp(6), ui.dp(20), 0, 0);
+            list.addView(none);
+        }
+    }
+
+    private void closePanel(View p) {
+        if (p != null && p.getParent() != null) root.removeView(p);
+        if (p == keyboardPanel) {
+            keyboardPanel = null;
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            imm.hideSoftInputFromWindow(root.getWindowToken(), 0);
+        }
+        if (p == allAppsPanel) allAppsPanel = null;
+        if (p == settingsPanel) settingsPanel = null;
+        if (p == setupPanel) setupPanel = null;
+    }
+
+    // MARK: - Keyboard
+
+    private void showKeyboard(String current, boolean fromTv) {
+        typingFromTv = fromTv;
+        if (keyboardPanel != null) {
+            if (fromTv) hidTyping = false;   // the TV asked for text itself: its own text request, as before
+            typed = current;
+            settingText = true;
+            keyboardField.setText(current);
+            keyboardField.setSelection(keyboardField.getText().length());
+            settingText = false;
+            return;
+        }
+        LinearLayout p = ui.column();
+        p.setBackgroundColor(ui.bg);
+        p.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(10));
+        p.setClickable(true);
+        // 1.15: compact, so the mouse pad below gets most of the room above the phone's keyboard.
+        LinearLayout head = ui.row();
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(ui.text(fromTv ? "Typing on the TV" : "Keyboard", 18, ui.text, true), new LinearLayout.LayoutParams(0, -2, 1));
+        FrameLayout close = circle(Icons.CLOSE);
+        close.setOnClickListener(v -> closePanel(keyboardPanel));
+        head.addView(close, sq(40));
+        p.addView(head);
+
+        LinearLayout box = ui.column();
+        // 1.11: the TV's own keyboard open means its text route, which types the exact letters. Bluetooth typing goes
+        // by the TV's keyboard layout (Arabic letters on the test TV for English keys).
+        hidTyping = !fromTv && !tvImeOpen && hid.connected() && hid.keyboard();
+        typed = current;
+        keyboardField = new EditText(this);
+        // The explanation is the field's placeholder now (1.14 had a paragraph above it).
+        keyboardField.setHint(fromTv ? "Type here" : "Click the TV's search box, then type");
+        keyboardField.setHintTextColor(ui.text3);
+        keyboardField.setSingleLine(true);
+        keyboardField.setTextColor(ui.text);
+        keyboardField.setTextSize(16);
+        keyboardField.setBackground(ui.round(ui.surface2, 14));
+        keyboardField.setPadding(ui.dp(14), 0, ui.dp(14), 0);
+        keyboardField.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        keyboardField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        keyboardField.setText(current);
+        keyboardField.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            public void afterTextChanged(Editable s) {
+                if (settingText) return;
+                if (hidTyping && hid.connected() && !tvImeOpen) {
+                    String now = s.toString();
+                    if (Hid.typeable(now)) { typeDiff(now); return; }
+                }
+                h.removeCallbacks(sendText);
+                h.postDelayed(sendText, 180);
+            }
+        });
+        keyboardField.setOnEditorActionListener((v, action, ev) -> {
+            if (hidTyping && hid.connected() && !tvImeOpen && Hid.typeable(keyboardField.getText().toString())) {
+                hid.key(Hid.ENTER, false);
+                closePanel(keyboardPanel);
+                return true;
+            }
+            h.removeCallbacks(sendText);
+            sendText.run();
+            tv.textDone();
+            closePanel(keyboardPanel);
+            return true;
+        });
+        box.addView(keyboardField, new LinearLayout.LayoutParams(-1, ui.dp(50)));
+        LinearLayout chips = ui.row();
+        String clip = clipboardText();
+        if (!clip.isEmpty() && clip.length() <= 80) {
+            String shown = clip.length() > 24 ? clip.substring(0, 24) + "…" : clip;
+            chips.addView(chip("Paste “" + shown + "”?", true, v -> setField(clip)));
+        } else {
+            chips.addView(chip("Paste", false, v -> setField(clipboardText())));
+        }
+        chips.addView(chip("Speak", false, v -> speak()));
+        chips.addView(chip("Clear", false, v -> setField("")));
+        box.addView(chips, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 6, 0, 0));
+        p.addView(box, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 8, 0, 0));
+
+        // 1.13: the mouse stays at hand while typing, in the space between the text and the phone's keyboard.
+        if (hid.state() != Hid.State.UNSUPPORTED) {
+            FrameLayout padBox = new FrameLayout(this);
+            padBox.setBackground(ui.outlined(ui.dark ? 0xFF18181C : 0xFFFFFFFF, 22, ui.line));
+            Views.MousePad kp = new Views.MousePad(this, ui, mouse);
+            kp.speed = prefs.mouseSpeed();
+            kp.leftHanded = prefs.leftHanded();
+            kp.hint = "Mouse: slide to move, tap to click";
+            padBox.addView(kp, new FrameLayout.LayoutParams(-1, -1));
+            p.addView(padBox, ui.margins(new LinearLayout.LayoutParams(-1, 0, 1), 0, 8, 0, 0));
+        }
+
+        keyboardPanel = p;
+        root.addView(p, new FrameLayout.LayoutParams(-1, -1));
+        keyboardField.requestFocus();
+        keyboardField.setSelection(keyboardField.getText().length());
+        h.postDelayed(() -> {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            imm.showSoftInput(keyboardField, InputMethodManager.SHOW_IMPLICIT);
+        }, 150);
+    }
+
+    private final Runnable sendText = () -> { if (keyboardField != null) tv.text(keyboardField.getText().toString()); };
+
+    /** Bluetooth typing: deletes what changed at the end and types the rest, so the TV's box follows the field. */
+    private void typeDiff(String now) {
+        int same = 0;
+        while (same < typed.length() && same < now.length() && typed.charAt(same) == now.charAt(same)) same++;
+        for (int i = same; i < typed.length(); i++) hid.key(Hid.BACKSPACE, false);
+        hid.type(now.substring(same));
+        typed = now;
+    }
+
+    private void setField(String s) {
+        if (keyboardField == null) return;
+        keyboardField.setText(s);
+        keyboardField.setSelection(s.length());
+    }
+
+    private String clipboardText() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            ClipData d = cm.getPrimaryClip();
+            if (d == null || d.getItemCount() == 0) return "";
+            CharSequence t = d.getItemAt(0).coerceToText(this);
+            return t == null ? "" : t.toString().trim();
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    private void speak() {
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Say what to search for");
+        try { startActivityForResult(i, SPEECH); } catch (RuntimeException e) { toast("Voice typing isn't available on this phone"); }
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == SPEECH && res == RESULT_OK && data != null) {
+            ArrayList<String> r = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (r != null && !r.isEmpty()) setField(r.get(0));
+        }
+    }
+
+    // MARK: - Settings (the gear)
+
+    /**
+     * 1.12: Settings as grouped cards. Each row: a short name, one grey line under it where it helps, and on the
+     * right a switch, the current value (tap for a short list) or an arrow.
+     */
+    private void showSettings() {
+        closePanel(settingsPanel);
+        LinearLayout panel = ui.column();
+        panel.setBackgroundColor(ui.bg);
+        panel.setClickable(true);
+        LinearLayout head = ui.row();
+        head.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(4));
+        FrameLayout back = circle(Icons.LEFT);
+        back.setOnClickListener(v -> closePanel(settingsPanel));
+        head.addView(back, sq(44));
+        TextView title = ui.text("Settings", 22, ui.text, true);
+        title.setPadding(ui.dp(14), 0, 0, 0);
+        head.addView(title);
+        panel.addView(head);
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout p = ui.column();
+        p.setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(28));
+        sv.addView(p);
+        panel.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout c = card(p, "TV");
+        action(c, tv.tvName(), "Switch, add or remove a TV", null, () -> { closePanel(settingsPanel); showTvs(); });
+        action(c, "Instant inputs", "PC and PS5 through the TV's IP Remote", tv.hasIpControl() ? "Paired" : "Pair", this::pairIpControl);
+        action(c, "Bluetooth mouse", "Pairing the phone with the TV, once", null, () -> { closePanel(settingsPanel); showPairingHelp(); });
+        action(c, "TV settings", "Opens them on the TV", null, () -> { tv.key("KEY_MENU"); closePanel(settingsPanel); });
+
+        c = card(p, "Remote mode");
+        hint(c, "The toggle at the top switches these on together.");
+        toggle(c, "Back gesture", "The phone's back gesture presses Back on the TV", prefs.backGesture(), on -> prefs.set("backGesture", on));
+        toggle(c, "Volume buttons", "The phone's buttons change the TV's volume", prefs.volumeKeys(), on -> prefs.set("volumeKeys", on));
+        pick(c, "Keep the screen on", "After the last touch",
+                new String[]{"Off", "5 min", "10 min", "30 min"}, new int[]{0, 5, 10, 30},
+                prefs.screenOn() ? prefs.screenMinutes() : 0, v -> {
+                    prefs.set("screenOn", v > 0);
+                    if (v > 0) prefs.screenMinutes(v);
+                    updateRemoteMode();
+                });
+
+        c = card(p, "Buttons and volume");
+        pick(c, "Volume step", "Each press of − + or the phone's buttons",
+                new String[]{"1", "2", "5", "10"}, new int[]{1, 2, 5, 10}, prefs.volumeStep(), v -> prefs.volumeStep(v));
+        pick(c, "Hold Home", "For Samsung's own home",
+                new String[]{"2 s", "3 s", "5 s"}, new int[]{2000, 3000, 5000}, prefs.homeHoldMs(), v -> { prefs.homeHoldMs(v); rebuildSoon(); });
+        toggle(c, "Vibration", null, prefs.vibration(), on -> prefs.set("vibration", on));
+        toggle(c, "Left-handed", "Back and the scroll strip on the left", prefs.leftHanded(), on -> { prefs.set("leftHanded", on); rebuildSoon(); });
+        toggle(c, "Pause on calls", "Pauses the TV when the phone rings", prefs.pauseOnCall(), on -> {
+            prefs.set("pauseOnCall", on);
+            if (on) askCallPermissions();
+        });
+
+        c = card(p, "Touchpad, mouse and pointing");
+        String[] speeds = {"Slow", "Normal", "Fast"};
+        int[] speedValues = {1, 2, 3};
+        pick(c, "Touchpad speed", null, speeds, speedValues, prefs.touchSpeed(), v -> { prefs.touchSpeed(v); touchpad.speed = v; });
+        pick(c, "Mouse speed", null, speeds, speedValues, prefs.mouseSpeed(), v -> { prefs.mouseSpeed(v); mousePad.speed = v; });
+        pick(c, "Point speed", "Moving the phone", speeds, speedValues, prefs.pointSpeed(), v -> prefs.pointSpeed(v));
+        pick(c, "Holding still", "On the mouse pad",
+                new String[]{"Holds OK", "Drags"}, new int[]{1, 0}, prefs.mouseHoldOk() ? 1 : 0, v -> prefs.set("mouseHoldOk", v == 1));
+        toggle(c, "Invert scrolling", null, prefs.invertScroll(), on -> { prefs.set("invertScroll", on); updateInvertButton(); });
+        toggle(c, "Edge scroll", "Cursor kept at the screen's edge scrolls", prefs.edgeScroll(), on -> prefs.set("edgeScroll", on));
+        toggle(c, "Switch by itself", "Mouse for Free My TV, Nuvio, the browser", prefs.autoMouse(), on -> { prefs.set("autoMouse", on); autoApp = ""; });
+        toggle(c, "Bluetooth keyboard", "Off: typing goes through the TV's own keyboard, in any language",
+                hid.keyboard(), on -> hid.keyboard(on, btPermitted()));
+
+        c = card(p, "On the phone");
+        toggle(c, "Lock-screen controls", "Volume, play and Home while the TV is on; sources when pulled down",
+                prefs.lockControls(), on -> {
+                    prefs.set("lockControls", on);
+                    if (!on) Controls.hide(this);
+                    else if (!Controls.allowed(this) && Build.VERSION.SDK_INT >= 33)
+                        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFY);
+                });
+        action(c, "Quick Settings tile", "Opens the remote from the pull-down panel", "Add", this::addTile);
+
+        c = card(p, "Look");
+        pick(c, "Theme", null, new String[]{"Auto", "Light", "Dark"}, new int[]{0, 1, 2},
+                "light".equals(prefs.theme()) ? 1 : "dark".equals(prefs.theme()) ? 2 : 0,
+                v -> { prefs.theme(v == 1 ? "light" : v == 2 ? "dark" : "auto"); rebuildSoon(); });
+
+        c = card(p, "Help");
+        action(c, "Connection log", "What the TV answered, for testing", null, () -> {
+            TextView t = ui.text(tv.logText().isEmpty() ? "Nothing yet." : tv.logText(), 11, ui.text2, false);
+            t.setTypeface(Typeface.MONOSPACE);
+            t.setTextIsSelectable(true);
+            t.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(12));
+            ScrollView sc = new ScrollView(this);
+            sc.addView(t);
+            new AlertDialog.Builder(this).setTitle("Connection log").setView(sc).setPositiveButton("Close", null).show();
+        });
+        TextView ver = ui.text("Tizen Remote " + version(), 12, ui.text3, false);
+        ver.setGravity(Gravity.CENTER);
+        ver.setPadding(0, ui.dp(20), 0, 0);
+        p.addView(ver, new LinearLayout.LayoutParams(-1, -2));
+
+        settingsPanel = panel;
+        root.addView(panel, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    /** A titled group: the small grey title, then a rounded card the rows go in. */
+    private LinearLayout card(LinearLayout p, String title) {
+        TextView t = ui.text(title, 13, ui.text3, true);
+        t.setPadding(ui.dp(6), ui.dp(22), 0, ui.dp(8));
+        p.addView(t);
+        LinearLayout c = ui.column();
+        c.setBackground(ui.round(ui.surface, 18));
+        c.setPadding(ui.dp(16), ui.dp(4), ui.dp(12), ui.dp(4));
+        p.addView(c, new LinearLayout.LayoutParams(-1, -2));
+        return c;
+    }
+
+    private void hint(LinearLayout c, String s) {
+        TextView t = ui.text(s, 12, ui.text3, false);
+        t.setPadding(0, ui.dp(10), 0, ui.dp(2));
+        c.addView(t);
+    }
+
+    /** One row: name and grey line on the left, whatever goes on the right; a thin line above all but the first. */
+    private LinearLayout settingRow(LinearLayout c, String name, String sub) {
+        if (c.getChildCount() > 0 && !(c.getChildCount() == 1 && c.getChildAt(0) instanceof TextView)) {
+            View line = new View(this);
+            line.setBackgroundColor(ui.line);
+            c.addView(line, new LinearLayout.LayoutParams(-1, Math.max(1, ui.dp(0.6f))));
+        }
+        LinearLayout r = ui.row();
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setMinimumHeight(ui.dp(56));
+        r.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        LinearLayout names = ui.column();
+        names.addView(ui.text(name, 15, ui.text, false));
+        if (sub != null) {
+            TextView st = ui.text(sub, 12, ui.text3, false);
+            st.setPadding(0, ui.dp(2), 0, 0);
+            names.addView(st);
+        }
+        r.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+        c.addView(r);
+        return r;
+    }
+
+    interface Bool { void set(boolean on); }
+    interface Int { void set(int v); }
+
+    private void toggle(LinearLayout c, String name, String sub, boolean on, Bool b) {
+        LinearLayout r = settingRow(c, name, sub);
+        Switch s = new Switch(this);
+        s.setChecked(on);
+        s.setOnCheckedChangeListener((v, ch) -> b.set(ch));
+        r.addView(s);
+        r.setOnClickListener(v -> s.toggle());
+    }
+
+    /** A choice: shows the current value; a tap opens the short list. */
+    private void pick(LinearLayout c, String name, String sub, String[] names, int[] values, int current, Int set) {
+        LinearLayout r = settingRow(c, name, sub);
+        int at = 0;
+        for (int i = 0; i < values.length; i++) if (values[i] == current) at = i;
+        TextView val = ui.text(names[at], 14, ui.accent, true);
+        val.setPadding(ui.dp(10), 0, ui.dp(4), 0);
+        r.addView(val);
+        r.addView(ui.icon(Icons.CHEVRON, ui.text3, false, 14));
+        int[] chosen = {at};
+        r.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(name)
+                .setSingleChoiceItems(names, chosen[0], (d, which) -> {
+                    chosen[0] = which;
+                    val.setText(names[which]);
+                    set.set(values[which]);
+                    tick();
+                    d.dismiss();
+                }).show());
+    }
+
+    /** Opens something: an optional value on the right, then the arrow. */
+    private void action(LinearLayout c, String name, String sub, String value, Runnable run) {
+        LinearLayout r = settingRow(c, name, sub);
+        if (value != null) {
+            TextView val = ui.text(value, 14, ui.accent, true);
+            val.setPadding(ui.dp(10), 0, ui.dp(4), 0);
+            r.addView(val);
+        }
+        r.addView(ui.icon(Icons.CHEVRON, ui.text3, false, 14));
+        r.setOnClickListener(v -> run.run());
+    }
+
+    private void rebuildSoon() { h.postDelayed(() -> { closePanel(settingsPanel); build(); }, 150); }
+
+    private String version() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return ""; }
+    }
+
+
+    private void askCallPermissions() {
+        List<String> need = new ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.READ_PHONE_STATE);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            need.add(Manifest.permission.POST_NOTIFICATIONS);
+        if (!need.isEmpty()) requestPermissions(need.toArray(new String[0]), PERMISSIONS);
+    }
+
+    @Override public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
+        if (req == BLUETOOTH) {
+            if (btPermitted()) hid.start(true);
+            else toast("Without “Nearby devices”, the phone can't be the TV's mouse");
+            updateMouseCover();
+            return;
+        }
+        if (req != PERMISSIONS) return;
+        for (int i = 0; i < perms.length; i++) {
+            if (perms[i].equals(Manifest.permission.READ_PHONE_STATE) && results[i] != PackageManager.PERMISSION_GRANTED) {
+                prefs.set("pauseOnCall", false);
+                toast("Without phone access, the TV can't pause for calls");
+            }
+        }
+    }
+
+    // MARK: - Remote mode
+
+    private void updateRemoteMode() {
+        boolean on = prefs.remoteMode();
+        if (modeButton != null) {
+            modeButton.setBackground(ui.pressable(on ? ui.accent : ui.surface, 22));
+            ((Icons.IconDrawable) modeIcon.getDrawable()).setColor(on ? Color.WHITE : ui.text);
+        }
+        keepScreen(on && prefs.screenOn());
+    }
+
+    private final Runnable screenTimeout = () -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+    private void keepScreen(boolean on) {
+        h.removeCallbacks(screenTimeout);
+        if (on && tv.state() != Tv.State.OFF) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            h.postDelayed(screenTimeout, prefs.screenMinutes() * 60_000L);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN && prefs.remoteMode() && prefs.screenOn()) keepScreen(true);
+        return super.dispatchTouchEvent(e);
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        int k = e.getKeyCode();
+        if ((k == KeyEvent.KEYCODE_VOLUME_UP || k == KeyEvent.KEYCODE_VOLUME_DOWN) && prefs.remoteMode() && prefs.volumeKeys() && tv.connected()) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN) stepVolume(k == KeyEvent.KEYCODE_VOLUME_UP ? 1 : -1);
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    @Override public void onBackPressed() {
+        if (keyboardPanel != null) { closePanel(keyboardPanel); return; }
+        if (allAppsPanel != null) { closePanel(allAppsPanel); return; }
+        if (settingsPanel != null) { closePanel(settingsPanel); return; }
+        if (setupPanel != null && tv.paired()) { closePanel(setupPanel); return; }
+        if (setupPanel != null && addingFrom != null) {   // adding a TV, given up: back to the one before
+            String back = addingFrom, added = tv.slot();
+            addingFrom = null;
+            closePanel(setupPanel);
+            tv.removeSlot(added);
+            switchTo(back);
+            return;
+        }
+        if (prefs.remoteMode() && prefs.backGesture() && tv.connected()) { tv.key("KEY_RETURN"); tick(); return; }
+        super.onBackPressed();
+    }
+
+    // MARK: - Power, wake and the sleep timer
+
+    private void wakeUp() {
+        if (tv.mac().isEmpty()) { toast("The TV is off. Turn it on once with its remote so the phone learns how to wake it."); return; }
+        toast("Turning the TV on…");
+        tvSub.setText("Turning on…");
+        tv.wake(ok -> {
+            if (!ok) {
+                tvSub.setText("");
+                toast("The TV didn't wake up. Check “Power On with Mobile” is on in the TV's settings.");
+                return;
+            }
+            launchHomeWhenConnected = true;
+            tv.connect();
+        });
+    }
+
+    private boolean launchHomeWhenConnected;
+
+    private void showSleepTimer() {
+        long at = prefs.sleepAt();
+        boolean set = at > System.currentTimeMillis();
+        String[] items = set ? new String[]{"30 minutes", "60 minutes", "90 minutes", "Cancel the timer"} : new String[]{"30 minutes", "60 minutes", "90 minutes"};
+        new AlertDialog.Builder(this)
+                .setTitle(set ? "Sleep timer (" + minutesLeft(at) + " min left)" : "Turn the TV off in…")
+                .setItems(items, (d, which) -> {
+                    if (which == 3) { cancelSleep(); return; }
+                    setSleep(new int[]{30, 60, 90}[which]);
+                })
+                .show();
+    }
+
+    private static long minutesLeft(long at) { return Math.max(1, (at - System.currentTimeMillis() + 59_999) / 60_000); }
+
+    private PendingIntent sleepIntent() {
+        Intent i = new Intent(this, SleepReceiver.class);
+        return PendingIntent.getBroadcast(this, 1, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private void setSleep(int minutes) {
+        long at = System.currentTimeMillis() + minutes * 60_000L;
+        AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+        if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, sleepIntent());
+        else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, sleepIntent());
+        prefs.sleepAt(at);
+        updateSub();
+        toast("The TV turns off in " + minutes + " minutes");
+    }
+
+    private void cancelSleep() {
+        ((AlarmManager) getSystemService(ALARM_SERVICE)).cancel(sleepIntent());
+        prefs.sleepAt(0);
+        updateSub();
+        toast("Sleep timer cancelled");
+    }
+
+    private final Runnable subTick = this::tickSub;
+
+    private void tickSub() { updateSub(); h.postDelayed(subTick, 30_000); }
+
+    private void updateSub() {
+        long at = prefs.sleepAt();
+        String s = "";
+        switch (tv.state()) {
+            case CONNECTING: s = "Connecting…"; break;
+            case WAITING_FOR_ALLOW: s = "Accept “Allow” on the TV"; break;
+            case OFF: s = "TV off · tap power to turn it on"; break;
+            default: break;
+        }
+        if (at > System.currentTimeMillis()) s = (s.isEmpty() ? "" : s + " · ") + "Sleep in " + minutesLeft(at) + " min";
+        tvSub.setText(s);
+        tvSub.setVisibility(s.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    // MARK: - Setup (first run, or Change TV)
+
+    private void showSetup() {
+        closePanel(setupPanel);
+        LinearLayout p = ui.column();
+        p.setBackgroundColor(ui.bg);
+        p.setPadding(ui.dp(22), ui.dp(30), ui.dp(22), ui.dp(22));
+        p.setClickable(true);
+        p.addView(ui.text("Find your TV", 26, ui.text, true));
+        TextView status = ui.text("Looking for Samsung TVs on this Wi-Fi…", 14, ui.text2, false);
+        status.setPadding(0, ui.dp(10), 0, ui.dp(14));
+        p.addView(status);
+        LinearLayout found = ui.column();
+        p.addView(found);
+        TextView or = ui.text("Or type the TV's address", 13, ui.text3, true);
+        or.setPadding(0, ui.dp(22), 0, ui.dp(8));
+        p.addView(or);
+        LinearLayout manual = ui.row();
+        EditText ip = new EditText(this);
+        ip.setHint("TV's IP address");
+        ip.setText(tv.host().isEmpty() ? "" : tv.host());
+        ip.setSingleLine(true);
+        ip.setInputType(InputType.TYPE_CLASS_PHONE);
+        ip.setTextColor(ui.text);
+        ip.setHintTextColor(ui.text3);
+        ip.setBackground(ui.round(ui.surface, 14));
+        ip.setPadding(ui.dp(14), 0, ui.dp(14), 0);
+        manual.addView(ip, new LinearLayout.LayoutParams(0, ui.dp(50), 1));
+        TextView go = chip("Connect", true, v -> {
+            String a = ip.getText().toString().trim();
+            if (a.isEmpty()) { status.setText("Type the TV's address first."); return; }
+            pair(a, status);
+        });
+        manual.addView(go, ui.margins(new LinearLayout.LayoutParams(-2, ui.dp(50)), 10, 0, 0, 0));
+        p.addView(manual);
+        TextView note = ui.text("The phone needs to be on the same Wi-Fi as the TV, and the TV on.", 12, ui.text3, false);
+        note.setPadding(0, ui.dp(14), 0, 0);
+        p.addView(note);
+        setupPanel = p;
+        root.addView(p, new FrameLayout.LayoutParams(-1, -1));
+
+        String phone = Net.phoneIp(this);
+        new Thread(() -> {
+            List<Tv.Found> list = Tv.discover(phone);
+            h.post(() -> {
+                if (setupPanel != p) return;
+                status.setText(list.isEmpty() ? "No TV found by itself. Type its address below." : "Found on this Wi-Fi:");
+                for (Tv.Found f : list) {
+                    TextView b = chip(f.name + "  ·  " + f.host, false, v -> pair(f.host, status));
+                    b.setLayoutParams(ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(52)), 0, 0, 0, 8));
+                    b.setGravity(Gravity.CENTER_VERTICAL);
+                    found.addView(b);
+                }
+            });
+        }).start();
+    }
+
+    private TextView setupStatus;
+
+    private void pair(String host, TextView status) {
+        for (String other : tv.slots()) {
+            if (other.equals(tv.slot()) || !host.equals(tv.hostOf(other))) continue;
+            // Saved already: back to it instead of a second copy.
+            String added = tv.slot();
+            boolean empty = tv.host().isEmpty();
+            closePanel(setupPanel);
+            addingFrom = null;
+            if (empty) tv.removeSlot(added);
+            switchTo(other);
+            toast(tv.nameOf(other) + " is saved already");
+            return;
+        }
+        setupStatus = status;
+        tv.disconnect();
+        tv.setHost(host);
+        status.setText("Connecting to " + host + "…");
+        tv.connect();
+    }
+
+    // MARK: - The TV's events
+
+    @Override public void onState(Tv.State s, String detail) {
+        updateSub();
+        if (setupPanel != null && setupStatus != null) {
+            if (s == Tv.State.WAITING_FOR_ALLOW) setupStatus.setText("On the TV, choose “Allow” with its remote.");
+            else if (s == Tv.State.FAILED || s == Tv.State.OFF) setupStatus.setText(detail);
+            else if (s == Tv.State.CONNECTED) {
+                closePanel(setupPanel);
+                addingFrom = null;
+                hid.setTv(tv.slot(), tv.tvName());
+                hid.reconnect();
+                tvName.setText(tv.tvName());
+                new AlertDialog.Builder(this)
+                        .setTitle("Connected to " + tv.tvName())
+                        .setMessage("To turn the TV on from the phone, switch on “Power On with Mobile” in the TV's settings (General, then Power and Energy Saving on 2023 TVs).")
+                        .setPositiveButton("OK", null)
+                        .show();
+            }
+        }
+        switch (s) {
+            case CONNECTED:
+                retries = 0;
+                bannerBox.setVisibility(View.GONE);
+                tvName.setText(tv.tvName());
+                if (launchHomeWhenConnected) { launchHomeWhenConnected = false; h.postDelayed(() -> tv.launch(Tv.FREE_MY_TV, null), 2500); }
+                checkNowOnTv(true);
+                h.post(readVolume);
+                break;
+            case FAILED:
+                // A dropped connection comes back by itself, at once and then a little later, before saying so.
+                if (isResumed && retries < 4 && !tv.host().isEmpty() && !detail.contains("Allow")) {
+                    long wait = retries == 0 ? 150 : retries * 1200L;
+                    retries++;
+                    h.postDelayed(() -> { if (isResumed && !tv.connected()) tv.connect(); }, wait);
+                    break;
+                }
+                showBanner(detail);
+                break;
+            case OFF:
+                bannerBox.setVisibility(View.GONE);
+                if (prefs.remoteMode()) { prefs.remoteMode(false); updateRemoteMode(); }
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void showBanner(String text) {
+        banner.setText(text);
+        bannerBox.setVisibility(View.VISIBLE);
+    }
+
+    private void retry() { bannerBox.setVisibility(View.GONE); tv.connect(); }
+
+    /** The TV's own keyboard is open (ms.remote.imeStart, until imeEnd): text then goes through it, never Bluetooth. */
+    private boolean tvImeOpen;
+
+    @Override public void onImeStart(String text) {
+        tvImeOpen = true;
+        if (!isResumed) return;
+        showKeyboard(text, true);
+    }
+
+    @Override public void onImeEnd() {
+        tvImeOpen = false;
+        if (keyboardPanel != null && typingFromTv) closePanel(keyboardPanel);
+    }
+
+    @Override public void onApps(List<Tv.App> apps) {
+        refreshTiles();
+        if (allAppsPanel != null) {
+            ScrollView sv = (ScrollView) ((LinearLayout) allAppsPanel).getChildAt(2);
+            EditText search = (EditText) ((LinearLayout) allAppsPanel).getChildAt(1);
+            fillAppList((LinearLayout) sv.getChildAt(0), search.getText().toString());
+        }
+    }
+
+    /** Which app is on the TV now (the TV says, for the apps it knows); opens on Playing for a film or video app. */
+    private void checkNowOnTv(boolean pickTab) {
+        List<String[]> ids = new ArrayList<>();
+        for (String[] p : Prefs.PLAYERS) ids.add(p);
+        for (String t : prefs.tiles()) if (!idOf(t).startsWith("input:")) ids.add(new String[]{idOf(t)});
+        int[] left = {ids.size()};
+        String[] found = {""};
+        for (String[] alt : ids) {
+            askVisible(alt, 0, id -> {
+                if (id != null && found[0].isEmpty()) found[0] = id;
+                if (--left[0] == 0) {
+                    String now = found[0];
+                    if (!now.isEmpty()) {
+                        nowOnTv = tileIdFor(now);
+                        String name = nameFor(nowOnTv);
+                        if (name != null) prefs.lastApp(nowOnTv + "|" + name);
+                    } else {
+                        // 1.18: no app in front: the input the TV is on, where IP Control is paired (getTVStates).
+                        tv.tvStates(st -> {
+                            String src = st == null ? "" : st.optString("inputSource");
+                            if (src.toUpperCase(Locale.ROOT).matches("HDMI\\d")) nowOnTv = "input:" + src.substring(4);
+                            else if (st != null && nowOnTv.startsWith("input:")) nowOnTv = "";
+                            if (st != null) tv.log("TV states: input " + src);
+                            refreshTiles();
+                        });
+                    }
+                    refreshTiles();
+                    // 1.8: the screen stays on the tab last used (it used to jump to Playing for a film app).
+                }
+            });
+        }
+    }
+
+    /** Asks for each id of one app in turn (its Smart Hub number first); done(the id that's visible) or done(null). */
+    private void askVisible(String[] alts, int i, Tv.Callback<String> done) { askVisible(alts, i, done, false); }
+
+    private void askVisible(String[] alts, int i, Tv.Callback<String> done, boolean inBackground) {
+        if (i >= alts.length) { done.done(null); return; }
+        tv.visible(alts[i], v -> {
+            if (v == null) askVisible(alts, i + 1, done, inBackground);
+            else done.done(v ? alts[alts.length - 1] : null);
+        }, inBackground);
+    }
+
+    private String tileIdFor(String id) { return id; }
+
+    private String nameFor(String id) {
+        for (String t : prefs.tiles()) if (idOf(t).equals(id)) return nameOf(t);
+        for (Tv.App a : tv.apps()) if (a.id.equals(id)) return a.name;
+        for (String e : prefs.recent()) if (idOf(e).equals(id)) return nameOf(e);
+        return null;
+    }
+
+    // MARK: - Mouse (Bluetooth)
+
+    /** Bluetooth turned on or off from the phone's quick settings while the app is open. */
+    private final BroadcastReceiver bluetoothState = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            int s = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1);
+            if (s == BluetoothAdapter.STATE_ON) hid.bluetoothChanged(true, btPermitted());
+            else if (s == BluetoothAdapter.STATE_OFF) hid.bluetoothChanged(false, btPermitted());
+        }
+    };
+
+    private final Views.Mouse mouse = new Views.Mouse() {
+        public void move(int dx, int dy) { moveCursor(dx, dy); }
+        public void click() { endEdgeScroll(); hid.click(); }
+        public void hold(boolean down) {
+            endEdgeScroll();
+            // As on the TV's remote: OK held opens an app's menu for the item (Nuvio's title options). The item under
+            // the cursor has the focus in apps that follow a mouse.
+            if (prefs.mouseHoldOk()) { if (down) tv.press("KEY_ENTER"); else tv.release("KEY_ENTER"); }
+            else hid.hold(down);
+        }
+        public void rightClick() { endEdgeScroll(); hid.rightClick(); }
+        public void pointing(boolean on) { setPointing(on); }
+        public void scroll(int v, int s) {
+            lastUse = SystemClockNow();
+            if (prefs.invertScroll()) { v = -v; s = -s; }
+            if (v != 0) hid.scroll(v, 0);
+            // The TV ignores sideways scrolling: left and right go as the arrow keys, one per two steps.
+            if (s != 0) {
+                sideCarry += s / 2f;
+                int k = (int) sideCarry;
+                sideCarry -= k;
+                for (int i = 0; i < Math.abs(k); i++) tv.key(k > 0 ? "KEY_RIGHT" : "KEY_LEFT");
+            }
+        }
+        public void tick() { MainActivity.this.tick(); }
+        public void strongTick() { Views.strongTick(root, prefs.vibration()); }
+    };
+
+    private boolean btPermitted() {
+        if (Build.VERSION.SDK_INT < 31) return true;
+        return checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void askBluetooth() {
+        if (Build.VERSION.SDK_INT < 31) return;
+        requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE}, BLUETOOTH);
+    }
+
+    private void onHidState() {
+        updateMouseCover();
+        // A mouse app was already on the TV while the mouse wasn't connected yet.
+        if (hid.connected() && prefs.autoMouse() && isMouseApp(autoApp) && !autoApp.equals(manualFor) && !Prefs.pointer(prefs.padMode())) {
+            prefs.padMode(prefs.pointerKind());
+            applyPadMode();
+        }
+    }
+
+    /** Covers the mouse pad until the phone is connected to the TV as a mouse, saying what's missing. */
+    private View mouseCover() {
+        mouseCover = ui.column();
+        mouseCover.setGravity(Gravity.CENTER);
+        mouseCover.setPadding(ui.dp(22), ui.dp(48), ui.dp(22), ui.dp(22));
+        mouseCover.setBackground(ui.round(ui.dark ? 0xF018181C : 0xF0FFFFFF, 28));
+        mouseCover.setClickable(true);
+        mouseCover.addView(ui.icon(Icons.MOUSE, ui.text2, false, 30));
+        mouseCoverTitle = ui.text("", 17, ui.text, true);
+        mouseCoverTitle.setGravity(Gravity.CENTER);
+        mouseCoverTitle.setPadding(0, ui.dp(10), 0, ui.dp(6));
+        mouseCover.addView(mouseCoverTitle);
+        mouseCoverText = ui.text("", 13, ui.text2, false);
+        mouseCoverText.setGravity(Gravity.CENTER);
+        mouseCoverText.setLineSpacing(0, 1.2f);
+        mouseCover.addView(mouseCoverText);
+        mouseCoverButtons = ui.row();
+        mouseCoverButtons.setGravity(Gravity.CENTER);
+        mouseCover.addView(mouseCoverButtons, ui.margins(new LinearLayout.LayoutParams(-2, -2), 0, 16, 0, 0));
+        return mouseCover;
+    }
+
+    private void updateMouseCover() {
+        if (mouseCover == null) return;
+        boolean show = Prefs.pointer(prefs.padMode()) && !hid.connected();
+        mouseCover.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+        mouseCoverButtons.removeAllViews();
+        String title, text;
+        Hid.State s = hid.state();
+        if (Build.VERSION.SDK_INT >= 31 && !btPermitted()) s = Hid.State.NO_PERMISSION;
+        switch (s) {
+            case UNSUPPORTED:
+                title = "This phone can't be a Bluetooth mouse";
+                text = "Its Bluetooth doesn't offer the mouse and keyboard profile. Touchpad and Arrows still work.";
+                break;
+            case BUSY:
+                title = "Another app is using the phone as a Bluetooth device";
+                text = "Close it (a keyboard, mouse or game-controller app), then come back here.";
+                mouseCoverButtons.addView(chip("Try again", true, v -> hid.bluetoothChanged(true, btPermitted())));
+                break;
+            case NO_PERMISSION:
+                title = "Use the phone as the TV's mouse";
+                text = "The phone connects to the TV over Bluetooth as a mouse and keyboard. It needs “Nearby devices”.";
+                mouseCoverButtons.addView(chip("Allow", true, v -> askBluetooth()));
+                break;
+            case BLUETOOTH_OFF:
+                title = "Bluetooth is off";
+                text = "Turn on the phone's Bluetooth to use it as the TV's mouse.";
+                mouseCoverButtons.addView(chip("Turn on", true, v -> {
+                    try { startActivity(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)); }
+                    catch (RuntimeException e) { toast("Turn Bluetooth on in the phone's quick settings"); }
+                }));
+                break;
+            case STARTING:
+                title = "Starting the mouse…";
+                text = "";
+                break;
+            default:
+                title = "Not connected to the TV yet";
+                text = "The first time, pair them once: tap “Pair”, then on the TV pick “" + hid.phoneName()
+                        + "”. After that it connects by itself when you open the app.";
+                mouseCoverButtons.addView(chip("Pair", true, v -> showPairingHelp()));
+                mouseCoverButtons.addView(chip("Try again", false, v -> { hid.reconnect(); toast("Connecting…"); }));
+                break;
+        }
+        mouseCoverTitle.setText(title);
+        mouseCoverText.setText(text);
+        mouseCoverText.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void showPairingHelp() {
+        if (!btPermitted()) { askBluetooth(); return; }
+        new AlertDialog.Builder(this)
+                .setTitle("Pair the phone with the TV")
+                .setMessage("1. Tap “Make visible” below and allow it (the phone shows up for 2 minutes).\n\n"
+                        + "2. On the TV, with its remote: Settings, All Settings, Connection, External Device Manager, "
+                        + "Input Device Manager, Bluetooth Device List.\n\n"
+                        + "3. Pick “" + hid.phoneName() + "” there, and accept the pairing on the phone if it asks.\n\n"
+                        + "If the TV doesn't list the phone: pair from the phone instead (phone's Bluetooth settings, "
+                        + "tap the TV), then come back here and tap “Try again”.\n\n"
+                        + "Once paired, the mouse connects by itself whenever this app is open.")
+                .setPositiveButton("Make visible", (d, w) -> {
+                    try {
+                        startActivity(new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                                .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120));
+                    } catch (RuntimeException e) { toast("Open the phone's Bluetooth settings to make it visible"); }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private static long SystemClockNow() { return android.os.SystemClock.uptimeMillis(); }
+
+    private static boolean isMouseApp(String id) {
+        for (String[] a : Prefs.MOUSE_APPS) for (String x : a) if (x.equals(id)) return true;
+        return false;
+    }
+
+    /** Every few seconds while the Remote screen shows: Mouse for apps that follow a mouse, else the touchpad. */
+    private final Runnable autoPoll = new Runnable() {
+        @Override public void run() {
+            if (!isResumed) return;
+            pollApp();
+            if (++polls % 2 == 0) pollInput();
+            h.postDelayed(this, 4500);
+        }
+    };
+
+    private long pollingSince;
+    private int polls;
+    private String lastSource = "";
+
+    /**
+     * 1.19: while the app is open, the TV's input every 9 seconds (IP Control's getTVStates, one light call): when it
+     * changes, the remote looks again at what's on the TV, so "On the TV now" follows the TV's own remote too.
+     */
+    private void pollInput() {
+        if (!tv.connected() || !tv.hasIpControl()) return;
+        tv.tvStates(st -> {
+            if (st == null || !isResumed) return;
+            String src = st.optString("inputSource");
+            if (src.equals(lastSource)) return;
+            boolean first = lastSource.isEmpty();
+            lastSource = src;
+            if (first) return;
+            tv.log("TV input now: " + src);
+            // 1.21: a switch to an HDMI input is taken as it is. Asking the apps first (1.19) could find one still
+            // reporting itself "visible" behind the input, and that one was marked instead.
+            if (src.toUpperCase(Locale.ROOT).matches("HDMI\\d")) {
+                nowOnTv = "input:" + src.substring(4);
+                refreshTiles();
+            } else {
+                checkNowOnTv(false);
+            }
+        });
+    }
+    private long lastUse;   // the last touch on the pad, a key or a mouse move (SystemClockNow)
+
+    private void pollApp() {
+        if (SystemClockNow() - pollingSince < 10_000 || !prefs.autoMouse() || !tv.connected() || !"remote".equals(tab) || hid.state() == Hid.State.UNSUPPORTED) return;
+        List<String[]> ids = new ArrayList<>();
+        for (String[] a : Prefs.MOUSE_APPS) ids.add(a);
+        for (String[] a : Prefs.PLAYERS) ids.add(a);
+        int[] left = {ids.size()};
+        String[] found = {""};
+        pollingSince = SystemClockNow();
+        for (String[] alt : ids) {
+            askVisible(alt, 0, id -> {
+                if (id != null && found[0].isEmpty()) found[0] = id;
+                if (--left[0] > 0) return;
+                pollingSince = 0;
+                String now = found[0];
+                if (now.isEmpty() || now.equals(autoApp) || !isResumed) return;
+                if (SystemClockNow() - lastUse < 8000) return;   // never while the pad is in use: asked again later
+                autoApp = now;
+                manualFor = null;
+                String want = isMouseApp(now) ? (hid.connected() ? prefs.pointerKind() : null) : prefs.padModeNoMouse();
+                if (want == null || want.equals(prefs.padMode())) return;
+                prefs.padMode(want);
+                applyPadMode();
+                tick();
+            }, true);
+        }
+    }
+
+    // MARK: - Saved TVs
+
+    private String addingFrom;   // while a new TV is set up: the TV to go back to if it's given up
+
+    private void showTvs() {
+        List<String> slots = tv.slots();
+        List<String> items = new ArrayList<>();
+        for (String sl : slots) items.add((sl.equals(tv.slot()) ? "✓  " : "     ") + tv.nameOf(sl));
+        items.add("Add a TV…");
+        if (slots.size() > 1) items.add("Remove " + tv.tvName() + " from this phone");
+        new AlertDialog.Builder(this).setTitle("TVs")
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    if (which < slots.size()) { if (!slots.get(which).equals(tv.slot())) switchTo(slots.get(which)); }
+                    else if (which == slots.size()) addTv();
+                    else {
+                        String gone = tv.slot();
+                        new AlertDialog.Builder(this).setMessage("Remove " + tv.tvName() + "? Its tiles and pairing go too.")
+                                .setPositiveButton("Remove", (d2, w2) -> {
+                                    tv.removeSlot(gone);
+                                    switchTo(tv.slot());
+                                }).setNegativeButton("Cancel", null).show();
+                    }
+                }).show();
+    }
+
+    private void addTv() {
+        addingFrom = tv.slot();
+        String added = tv.newSlot();
+        switchTo(added);
+        showSetup();
+    }
+
+    /** Uses another saved TV: its own pairing, tiles, inputs and Bluetooth mouse connection. */
+    private void switchTo(String slot) {
+        hid.stop();
+        tv.useSlot(slot);
+        hid.setTv(slot, tv.tvName());
+        nowOnTv = "";
+        autoApp = "";
+        manualFor = null;
+        icons.evictAll();
+        build();
+        if (!tv.host().isEmpty()) tv.connect();
+        hid.start(btPermitted());
+    }
+
+    // MARK: - Point mode: the phone's gyroscope moves the cursor while the thumb is on the pad
+
+    private SensorManager sensors;
+    private boolean pointing;
+    private long lastGyroAt;
+    private float gyroX, gyroZ, pointCarryX, pointCarryY, pointTravel;
+
+    private void setPointing(boolean on) {
+        if (sensors == null) return;
+        Sensor g = sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        if (g == null) return;
+        if (on && !pointing) {
+            pointing = true;
+            lastGyroAt = 0; gyroX = gyroZ = 0; pointCarryX = pointCarryY = 0; pointTravel = 0;
+            sensors.registerListener(gyro, g, SensorManager.SENSOR_DELAY_GAME);
+        } else if (!on && pointing) {
+            pointing = false;
+            sensors.unregisterListener(gyro);
+        }
+    }
+
+    /**
+     * The phone held like a remote, screen up and its top towards the TV: turning it left or right (around the axis
+     * through the screen) moves the cursor sideways, tilting its top up or down moves it up or down. Small shakes of
+     * the hand are left out, slow turns stay precise, quick ones go further.
+     */
+    private final SensorEventListener gyro = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent e) {
+            if (!pointing) return;
+            long at = e.timestamp;
+            float dt = lastGyroAt == 0 ? 0 : (at - lastGyroAt) / 1e9f;
+            lastGyroAt = at;
+            if (dt <= 0 || dt > 0.1f) return;
+            float raw = (float) Math.hypot(e.values[0], e.values[2]);
+            // 1.11: steadier. Slow turns are smoothed hard (a hand's tremor averages out), quick ones barely (no lag);
+            // under 0.05 rad/s nothing moves at all.
+            float a = raw < 0.15f ? 0.2f : raw < 0.5f ? 0.45f : 0.75f;
+            gyroX = gyroX * (1 - a) + e.values[0] * a;
+            gyroZ = gyroZ * (1 - a) + e.values[2] * a;
+            float rate = (float) Math.hypot(gyroX, gyroZ);
+            // Hold OK (1.14): only on a touch where the phone wasn't turned on purpose (over 0.25 rad/s, about 14
+            // degrees a second); a hand's tremor stays under that.
+            if (rate > 0.25f && mousePad != null) mousePad.phoneMoved();
+            if (rate < 0.05f) return;
+            if (mousePad != null && mousePad.isHolding()) return;   // held: the cursor stays on the item
+            float base = prefs.pointSpeed() == 1 ? 900f : prefs.pointSpeed() == 3 ? 1900f : 1300f;
+            float gain = base * (0.55f + Math.min(rate * 1.6f, 2.2f));
+            pointCarryX += -gyroZ * dt * gain;
+            pointCarryY += -gyroX * dt * gain;
+            int mx = (int) pointCarryX, my = (int) pointCarryY;
+            if (mx != 0 || my != 0) {
+                pointCarryX -= mx; pointCarryY -= my;
+                moveCursor(mx, my);
+            }
+        }
+        @Override public void onAccuracyChanged(Sensor s, int a) {}
+    };
+
+    /** In Point mode, while the app is open: two quick shakes bring the cursor back to about the middle. */
+    private void updateShakeWatch() {
+        if (sensors == null) return;
+        sensors.unregisterListener(shake);
+        Sensor a = sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
+        if (a != null && isResumed && "point".equals(prefs.padMode())) sensors.registerListener(shake, a, SensorManager.SENSOR_DELAY_UI);
+    }
+
+    private long shakeAt, recentredAt;
+
+    private final SensorEventListener shake = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent e) {
+            float f = (float) Math.sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]);
+            if (f < 14f) return;
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - recentredAt < 1500) return;
+            if (now - shakeAt > 150 && now - shakeAt < 600) { recentredAt = now; recentre(); }
+            shakeAt = now;
+        }
+        @Override public void onAccuracyChanged(Sensor s, int a) {}
+    };
+
+    /** To the top left corner, then about half the screen across and down, in small steps. */
+    private void recentre() {
+        if (!hid.connected()) return;
+        Views.strongTick(root, prefs.vibration());
+        endEdgeScroll();
+        hid.move(-4000, -2400);
+        for (int i = 1; i <= 48; i++) h.postDelayed(() -> hid.move(20, 11), 60 + i * 8L);
+        curX = 960; curY = 528; edgeDir = 0; pushed = 0; runX = runY = 0;
+    }
+
+    // MARK: - Edge scroll: the cursor pushed to an edge of the screen and left there scrolls that way, slowly
+
+    /**
+     * The phone sends the TV relative moves, so it keeps its own idea of where the cursor is (the TV stops it at the
+     * screen's edges, and so does this): pushed past an edge and kept there for 0.7 s, the page scrolls that way, up
+     * and down with the wheel, left and right with the arrow keys (the TV ignores sideways scrolling). Any move,
+     * click or hold stops it; it stops by itself after 40 steps. Settings > Mouse turns it off.
+     */
+    private static final int SCREEN_W = 1920, SCREEN_H = 1080;
+    private float curX = SCREEN_W / 2f, curY = SCREEN_H / 2f, pushed, sideCarry;
+    private int edgeDir, edgeSteps;   // 1 up, 2 down, 3 left, 4 right
+
+    private float pushX, pushY;   // recent movement, fading: which way the cursor was being pushed
+    private long pushAt;
+    private float runX, runY;   // movement one way without turning back
+    private int lastZone;
+    private boolean edgeArmed;
+
+    /**
+     * 1.11: tolerant of a steady hand's tremor. The cursor counts as at an edge within 8% of it (the phone's idea
+     * of where the cursor is can be a little off), pushed there when the recent movement went that way. Small moves
+     * then don't stop the scrolling; moving back out of the edge band does, as do a click or a hold.
+     */
+    private void moveCursor(int dx, int dy) {
+        lastUse = SystemClockNow();
+        hid.move(dx, dy);
+        curX = Math.max(0, Math.min(SCREEN_W - 1, curX + dx));
+        curY = Math.max(0, Math.min(SCREEN_H - 1, curY + dy));
+        // 1.14: a long run one way (nearly the whole screen without turning back) means the cursor is at
+        // that edge by now, whatever this estimate says: the TV may move its cursor further per count sideways.
+        runX = (dx > 0) == (runX > 0) || Math.abs(dx) < 3 ? runX + dx : dx;
+        runY = (dy > 0) == (runY > 0) || Math.abs(dy) < 3 ? runY + dy : dy;
+        if (runX > SCREEN_W * 0.95f) curX = SCREEN_W - 1;
+        else if (runX < -SCREEN_W * 0.95f) curX = 0;
+        if (runY > SCREEN_H * 0.95f) curY = SCREEN_H - 1;
+        else if (runY < -SCREEN_H * 0.95f) curY = 0;
+        // Fades by time, not by message: Point mode sends many small moves a second, Mouse mode fewer larger ones
+        // (1.11 faded per message, so slow sideways pushes in Point mode never counted).
+        long now = SystemClockNow();
+        float k = (float) Math.exp(-(now - pushAt) / 450f);
+        pushAt = now;
+        pushX = pushX * k + dx;
+        pushY = pushY * k + dy;
+        int zone = edgeZone();
+        if (zone != lastZone) {   // for the Connection log: where the phone thinks the cursor is
+            lastZone = zone;
+            if (zone != 0) tv.log("edge band: " + new String[]{"", "top", "bottom", "left", "right"}[zone] + " (cursor about " + (int) curX + ", " + (int) curY + ")");
+        }
+        if (edgeArmed) {
+            if (zone != edgeDir) { edgeArmed = false; edgeDir = 0; stopEdgeScroll(); }
+            return;   // still in the band: tremor doesn't stop it
+        }
+        if (zone == 0 || !prefs.edgeScroll()) return;
+        boolean pushed = zone == 1 ? pushY < -40 : zone == 2 ? pushY > 40 : zone == 3 ? pushX < -40 : pushX > 40;
+        if (!pushed) return;
+        edgeDir = zone;
+        edgeArmed = true;
+        tv.log("edge scroll: armed " + new String[]{"", "up", "down", "left", "right"}[zone]);
+        stopEdgeScroll();
+        h.postDelayed(edgeStep, 700);
+    }
+
+    /** Which edge band the cursor is in (1 top, 2 bottom, 3 left, 4 right; 0 none), the one it was pushed towards first. */
+    private int edgeZone() {
+        float bx = SCREEN_W * 0.12f, by = SCREEN_H * 0.08f;
+        boolean top = curY < by, bottom = curY > SCREEN_H - by, left = curX < bx, right = curX > SCREEN_W - bx;
+        if ((top || bottom) && (left || right)) {   // a corner: the way it was going
+            if (Math.abs(pushY) >= Math.abs(pushX)) return top ? 1 : 2;
+            return left ? 3 : 4;
+        }
+        return top ? 1 : bottom ? 2 : left ? 3 : right ? 4 : 0;
+    }
+
+    private boolean atEdge(int dir) { return edgeZone() == dir; }
+
+    private void stopEdgeScroll() { h.removeCallbacks(edgeStep); edgeSteps = 0; }
+
+    /** A click, a hold or a recentre: scrolling stops until the cursor is pushed to an edge again. */
+    private void endEdgeScroll() { stopEdgeScroll(); edgeArmed = false; edgeDir = 0; pushX = pushY = 0; }
+
+    private final Runnable edgeStep = new Runnable() {
+        @Override public void run() {
+            if (edgeDir == 0 || !edgeArmed || !hid.connected() || ++edgeSteps > 60) return;
+            // 1.16: at the left and top edges the cursor sits on Nuvio's side bar and top bar, which take the
+            // arrows and the wheel instead of the row or page. First step: the cursor steps back in a little
+            // (the phone's own idea of where it is stays at the edge, so the scrolling goes on).
+            if (edgeSteps == 1 && (edgeDir == 1 || edgeDir == 3)) {
+                hid.move(edgeDir == 3 ? 220 : 0, edgeDir == 1 ? 160 : 0);
+                h.postDelayed(this, 150);
+                return;
+            }
+            if (edgeDir == 1) hid.scroll(1, 0);
+            else if (edgeDir == 2) hid.scroll(-1, 0);
+            else tv.key(edgeDir == 3 ? "KEY_LEFT" : "KEY_RIGHT");
+            h.postDelayed(this, edgeDir <= 2 ? 300 : 550);
+        }
+    };
+
+    // MARK: - Views.Remote (the touchpad, arrows and skip strip)
+
+    @Override public void key(String k) { if (tv.connected()) tv.key(k); }
+    @Override public void press(String k) { if (tv.connected()) tv.press(k); }
+    @Override public void release(String k) { if (tv.connected()) tv.release(k); }
+    @Override public void mouse(int dx, int dy) { if (tv.connected()) tv.mouseMove(dx, dy); }
+    @Override public void click() { if (tv.connected()) tv.click(); }
+
+    @Override public void playPause() {
+        tick();
+        Actions.playPause(this);
+        if (playIcon != null) playIcon.setImageDrawable(Icons.of(Actions.playing ? Icons.PAUSE : Icons.PLAY, ui.dark ? 0xFF111111 : Color.WHITE, true));
+    }
+
+    @Override public void tick() { lastUse = SystemClockNow(); if (prefs.vibration()) Views.tick(root, true); }
+
+    // MARK: - Lifecycle: connected only while open
+
+    private boolean isResumed;
+
+    @Override protected void onResume() {
+        super.onResume();
+        isResumed = true;
+        shown = true;
+        lastShown = System.currentTimeMillis();
+        askNotifyOnce();
+        h.removeCallbacks(letGo);
+        tv.addListener(this);
+        if (tv.host().isEmpty()) { showSetup(); return; }
+        if (!prefs.hintsSeen()) prefs.hintShown();
+        if (tv.connected()) { tv.checkAlive(); checkNowOnTv(true); h.post(readVolume); }
+        else tv.connect();
+        updateSub();
+        h.post(subTick);
+        updateRemoteMode();
+        hid.start(btPermitted());
+        tv.forgetInputChannel();   // asked again each time the app opens
+        updateShakeWatch();
+        try { registerReceiver(bluetoothState, new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)); } catch (RuntimeException ignored) {}
+        h.removeCallbacks(autoPoll);
+        h.postDelayed(autoPoll, 1500);
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        isResumed = false;
+        shown = false;
+        lastShown = System.currentTimeMillis();
+        prefs.leftAt(System.currentTimeMillis());
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        tv.removeListener(this);
+        h.removeCallbacks(subTick);
+        h.removeCallbacks(screenTimeout);
+        h.removeCallbacks(autoPoll);
+        try { unregisterReceiver(bluetoothState); } catch (RuntimeException ignored) {}
+        setPointing(false);
+        stopEdgeScroll();
+        if (sensors != null) sensors.unregisterListener(shake);
+        autoApp = "";
+        // 1.18: the remote's buttons in the notifications and on the lock screen while the TV is on.
+        if (tv.connected()) Controls.show(this);
+        // 1.8: stays connected (the TV and the Bluetooth mouse) for 3 minutes after the app goes away or the screen
+        // turns off, so coming back is instant; then lets go, as before.
+        h.removeCallbacks(letGo);
+        h.postDelayed(letGo, 180_000);
+    }
+
+    private final Runnable letGo = () -> { if (!isResumed) { hid.stop(); tv.disconnect(); } };
+
+    private int retries;
+
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+    // MARK: - 1.18: the remote away from the app
+
+    private static final int NOTIFY = 77;
+
+    /** Once: the notification permission the lock-screen controls need (Android 13 and newer). */
+    private void askNotifyOnce() {
+        if (Build.VERSION.SDK_INT < 33 || !prefs.lockControls() || Controls.allowed(this)) return;
+        android.content.SharedPreferences sp = getSharedPreferences("settings", MODE_PRIVATE);
+        if (sp.getBoolean("askedNotify", false)) return;
+        sp.edit().putBoolean("askedNotify", true).apply();
+        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFY);
+    }
+
+    private void addTile() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            android.app.StatusBarManager sb = getSystemService(android.app.StatusBarManager.class);
+            if (sb != null) {
+                sb.requestAddTileService(new android.content.ComponentName(this, RemoteTile.class), "TV remote",
+                        android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_notify), getMainExecutor(),
+                        r -> {});
+                return;
+            }
+        }
+        toast("Pull down the panel, tap the pencil (Edit), then drag “TV remote” in");
+    }
+
+    /**
+     * Samsung's IP Control (the TV's "IP Remote" setting): the documented way installers' control systems switch a
+     * Samsung TV's input. Paired once: the TV asks "Allow?".
+     */
+    private void pairIpControl() {
+        new AlertDialog.Builder(this).setTitle("Instant inputs (IP Remote)")
+                .setMessage("1. On the TV: Settings, All Settings, Connection, Network, Expert Settings, IP Remote: On.\n\n"
+                        + "2. Tap Pair here, then choose Allow on the TV with its remote (within 30 seconds).\n\n"
+                        + "PC and PS5 then switch straight to their inputs. Pairing again from another app or device "
+                        + "replaces this pairing.")
+                .setPositiveButton("Pair", (d, w) -> {
+                    toast("Choose Allow on the TV");
+                    tv.pairIpControl(ok -> toast(ok ? "Paired: PC and PS5 now switch directly"
+                            : "Not paired. Is IP Remote on? Settings > Connection log says more."));
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+}
