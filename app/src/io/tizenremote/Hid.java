@@ -242,7 +242,10 @@ final class Hid {
                 for (BluetoothDevice d : a.getBondedDevices()) {
                     String n = d.getName() == null ? "" : d.getName();
                     boolean named = !want.isEmpty() && n.toLowerCase().contains(want);
-                    boolean anyTv = "tv".equals(tvKey) && (n.contains("Q80C") || n.contains("[TV]") || n.toLowerCase().contains("samsung") && n.contains("TV"));
+                    // 0.23: the model name counts only for an install that had its TV before (not a fresh one).
+                    boolean known = !"fresh".equals(context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("install", ""))
+                            && n.contains("Q80C");
+                    boolean anyTv = "tv".equals(tvKey) && (known || n.contains("[TV]") || n.toLowerCase().contains("samsung") && n.contains("TV"));
                     if (named || anyTv) { target = d; break; }
                 }
             }

@@ -1,5 +1,34 @@
 # Tizen Remote: changes
 
+## 0.23-beta.1 (1 December 2026)
+
+The redesign. Untested on the TV.
+
+- One bottom bar under all three tabs: the volume (the speaker mutes, − and + step it), then Keyboard | Home | Back.
+  Playing's own Back and volume row is gone.
+- Remote: the four pad styles and Invert as before. A "More buttons" pill at the bottom of the pad (tap, or swipe it
+  up) opens a sheet over the pad: Source, Guide, Info, Menu; channel up and down, the numbers, PRE-CH and TTX; List,
+  Mute, Exit; the four colour keys; Subtitles, Stop, Play, Pause. Swipe down on its handle (or Back) to close it.
+- Playing: the big pause in the middle with Subtitles and Audio either side. The skip box: round rewind and forward
+  (no numbers: apps skip by their own amount), and a slider between them: drag the dot to skip further, faster the
+  further it goes; it springs back to the middle on release.
+- Apps, one scrolling page: a Continue on card for the app before Home (its glow takes the app icon's colour, with
+  how long ago), Recent as up to 4 small pills on one line, up to 6 pinned apps as identical cards (anything already
+  in the top bar left out; hold to change; "Pin an app" fills a free slot), and all the TV's apps A to Z with a
+  search field. The separate "All apps on the TV" row is gone.
+- The header says what's on the TV: "On the TV: <name>".
+- Settings, Look: Light, Dark or Black (pure black); Black while Remote mode is on; Follow the phone; the accent colour
+  (blue, violet, teal, green, amber, red, pink, or Match my wallpaper on Android 12 and newer), with a small preview.
+  "Auto" from before becomes Dark with Follow the phone on.
+- A press that can't reach the TV gives a short buzz and "Not sent".
+- First run, only for a fresh install (no saved TV): Find your TV; Choose Allow on your TV (a drawing of the TV's
+  question, the Power On with Mobile tip, "Waiting for the TV…"); Your top three (inputs with the names the TV gives
+  them, and its apps); Pin your apps (up to 6); then a 6-step tour over the real screens, which Settings > Replay tour
+  shows again. A fresh install starts with no owner-specific tiles or settings (HDMI 1 to 3, then YouTube, Netflix
+  and Prime Video until picked), doesn't assume Free My TV is on the TV, and doesn't look for the test TV's model
+  name over Bluetooth. Installs that already had a TV keep everything and skip all of this.
+- Wording: Instant inputs no longer names PC and PS5.
+
 ## 0.22-beta.1 (1 December 2026)
 
 Versions now count from 0.x until a stable 1.0; betas are untested builds. (Built first as 1.22, same fixes.)

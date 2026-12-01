@@ -184,7 +184,12 @@ final class Tv {
     }
 
     /** Whether Free My TV is on this TV (Home opens it, PC and PS5 can go through it); else Samsung's home. */
-    boolean hasFmt() { return prefs.getBoolean("hasFmt", slot().equals("tv")); }
+    boolean hasFmt() { return prefs.getBoolean("hasFmt", slot().equals("tv") && !freshInstall()); }
+
+    /** 0.23: an install that started with no saved TV assumes nothing about the TV (Free My TV, its Bluetooth name). */
+    private boolean freshInstall() {
+        return "fresh".equals(context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("install", ""));
+    }
 
     /** The TV's own name for an input (from its home screen, e.g. a console's name over HDMI-CEC), or "". */
     String inputName(int port) { return prefs.getString("inputName" + port, ""); }

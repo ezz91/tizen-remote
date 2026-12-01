@@ -52,6 +52,21 @@ final class Icons {
     static final String PHONE = "M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M11 18h2 M21 8a6 6 0 0 1 0 8";
     static final String MOON = "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z";
     static final String CHEVRON = "M9 6l6 6-6 6";
+    // 0.23
+    static final String SUBTITLES = "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M7 15h4 M13 15h4 M7 11h10";
+    static final String AUDIO = "M4 10v4 M8 7v10 M12 4v16 M16 8v8 M20 11v2";
+    static final String STOP = "M7 7h10v10H7z";
+    static final String DOTS = "M8 6.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z M16 6.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z M8 14.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z M16 14.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z";
+    static final String CLOCK = "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 7v5l3 2";
+    static final String SOURCE = "M4 6h16v10H4z M9 20h6 M12 16v4 M15 9l3 2-3 2";
+    static final String GUIDE = "M4 5h16v14H4z M4 9h16 M9 9v10";
+    static final String INFO = "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 11v5 M12 8h.01";
+    static final String MENU = "M4 7h16 M4 12h16 M4 17h16";
+    static final String LIST = "M8 7h12 M8 12h12 M8 17h12 M4 7h.01 M4 12h.01 M4 17h.01";
+    static final String EXIT = "M10 4H5v16h5 M14 8l4 4-4 4 M18 12H9";
+    static final String PLUS = "M12 5v14 M5 12h14";
+    static final String MINUS = "M5 12h14";
+    static final String CHECK = "M6 12l4 4 8-8";
 
     /** An icon in the given colour, stroked (filled for solid shapes such as play and pause). */
     static Drawable of(String svg, int color, boolean fill) {

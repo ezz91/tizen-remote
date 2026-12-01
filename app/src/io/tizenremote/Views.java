@@ -607,18 +607,25 @@ final class Views {
         private final Ui ui;
         private final Remote r;
         private final Handler h = new Handler(Looper.getMainLooper());
-        private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG), small = new Paint(Paint.ANTI_ALIAS_FLAG), dot = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private float downX, x = -1;
+        private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG), fillP = new Paint(Paint.ANTI_ALIAS_FLAG),
+                mark = new Paint(Paint.ANTI_ALIAS_FLAG), dot = new Paint(Paint.ANTI_ALIAS_FLAG), glow = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float downX, x = -1, offset;
         private boolean dragging;
+        private android.animation.ValueAnimator spring;
 
+        /** 0.23: a slider with a centre mark: the dot follows the finger and springs back to the middle on release. */
         Scrub(Context c, Ui ui, Remote r) {
             super(c);
             this.ui = ui;
             this.r = r;
-            text.setColor(ui.text); text.setTextAlign(Paint.Align.CENTER); text.setTextSize(ui.dp(15)); text.setFakeBoldText(true);
-            small.setColor(ui.text3); small.setTextAlign(Paint.Align.CENTER); small.setTextSize(ui.dp(12));
+            track.setColor(ui.surface2);
+            fillP.setColor(Ui.alpha(ui.accent, 0x99));
+            mark.setColor(ui.text3);
+            mark.setStrokeWidth(ui.dp(2));
+            mark.setStrokeCap(Paint.Cap.ROUND);
             dot.setColor(ui.accent);
-            setContentDescription("Drag to skip further");
+            glow.setColor(Ui.alpha(ui.accent, 0x40));
+            setContentDescription("Drag the dot to skip further");
         }
 
         private final Runnable repeat = new Runnable() {
@@ -638,35 +645,41 @@ final class Views {
         @Override public boolean onTouchEvent(MotionEvent e) {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    downX = x = e.getX(); dragging = true;
+                    if (spring != null) spring.cancel();
+                    downX = x = e.getX(); dragging = true; offset = 0;
                     getParent().requestDisallowInterceptTouchEvent(true);
                     h.postDelayed(repeat, 150);
                     invalidate();
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     x = e.getX();
+                    offset = Math.max(-half(), Math.min(half(), x - downX));
                     invalidate();
                     return true;
                 default:
                     dragging = false;
                     h.removeCallbacks(repeat);
                     x = -1;
-                    invalidate();
+                    spring = android.animation.ValueAnimator.ofFloat(offset, 0);
+                    spring.setDuration(260);
+                    spring.setInterpolator(new android.view.animation.OvershootInterpolator(1.6f));
+                    spring.addUpdateListener(a -> { offset = (float) a.getAnimatedValue(); invalidate(); });
+                    spring.start();
                     return true;
             }
         }
 
+        /** How far the dot can travel from the middle. */
+        private float half() { return Math.max(0, getWidth() / 2f - ui.dp(16)); }
+
         @Override protected void onDraw(Canvas c) {
-            float cy = getHeight() / 2f;
-            if (dragging && x >= 0) {
-                c.drawCircle(x, cy, ui.dp(14), dot);
-                float d = x - downX;
-                String s = Math.abs(d) < ui.dp(16) ? "Drag further" : d > 0 ? "Skipping forward" : "Skipping back";
-                c.drawText(s, getWidth() / 2f, cy - ui.dp(26), small);
-            } else {
-                c.drawText("←  Drag to skip further  →", getWidth() / 2f, cy, text);
-                c.drawText("The further you drag, the faster it skips", getWidth() / 2f, cy + ui.dp(22), small);
-            }
+            float cy = getHeight() / 2f, cx = getWidth() / 2f, th = ui.dp(6), pad = ui.dp(6);
+            c.drawRoundRect(new RectF(pad, cy - th / 2, getWidth() - pad, cy + th / 2), th / 2, th / 2, track);
+            float px = cx + offset;
+            if (Math.abs(offset) > 1) c.drawRoundRect(new RectF(Math.min(cx, px), cy - th / 2, Math.max(cx, px), cy + th / 2), th / 2, th / 2, fillP);
+            c.drawLine(cx, cy - ui.dp(9), cx, cy + ui.dp(9), mark);
+            if (dragging) c.drawCircle(px, cy, ui.dp(18), glow);
+            c.drawCircle(px, cy, ui.dp(11), dot);
         }
     }
 

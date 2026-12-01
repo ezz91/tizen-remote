@@ -28,6 +28,7 @@ final class Actions {
     static void open(Context c, String entry, Say say) {
         Tv tv = Tv.get(c);
         String id = idOf(entry);
+        if (id.isEmpty()) return;   // 0.23: an empty pinned slot
         if (id.startsWith("input:")) { openInput(c, id, say); return; }
         tv.launch(id, ok -> { if (!ok) say.say("The TV didn't open " + nameOf(entry)); });
         Prefs p = new Prefs(c);

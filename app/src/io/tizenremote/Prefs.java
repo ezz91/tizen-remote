@@ -44,9 +44,26 @@ final class Prefs {
     int touchSpeed() { return p.getInt("touchSpeed", 2); }
     void touchSpeed(int s) { p.edit().putInt("touchSpeed", s).apply(); }
 
-    /** auto, light or dark. */
-    String theme() { return p.getString("theme", "auto"); }
+    /** light, dark or black ("auto" before 0.23: dark, following the phone). */
+    String theme() { String t = p.getString("theme", "dark"); return "auto".equals(t) ? "dark" : t; }
     void theme(String t) { p.edit().putString("theme", t).apply(); }
+    /** 0.23: light when the phone is light, the chosen dark or black when it's dark. On by default (as "auto" was). */
+    boolean followPhone() { return p.getBoolean("followPhone", "auto".equals(p.getString("theme", "auto"))); }
+    /** 0.23: black while Remote mode is on, whatever the theme. */
+    boolean blackInRemoteMode() { return p.getBoolean("blackInRemote", false); }
+    /** 0.23: the accent colour (Home, switches, highlights), or 0 for the phone's wallpaper colour (Android 12+). */
+    int accent() { return p.getInt("accent", 0xFF3B6EF0); }
+    void accent(int c) { p.edit().putInt("accent", c).apply(); }
+
+    /**
+     * 0.23: "fresh" for an install that started with no saved TV (first run: the setup and the tour, no owner-specific
+     * defaults), "existing" for one that had a TV before this version. Decided once, on the first start of 0.23.
+     */
+    String install() { return p.getString("install", ""); }
+    void install(String k) { p.edit().putString("install", k).apply(); }
+    boolean fresh() { return "fresh".equals(install()); }
+    boolean onboarded() { return p.getBoolean("onboarded", false); }
+    void onboarded(boolean on) { p.edit().putBoolean("onboarded", on).apply(); }
 
     /** touchpad, arrows or mouse (1.1's pointer became the mouse). */
     String padMode() {
@@ -99,20 +116,25 @@ final class Prefs {
         "xvvl3S1TT1.TizenTubeStandalone|YouTube", "org.tizen.netflix-app|Netflix", "org.tizen.primevideo|Prime Video"
     };
 
-    /** Another TV, until its tiles are changed: its first three inputs, then YouTube, Netflix and Prime Video. */
+    /** Another TV (or a fresh install), until its tiles are changed: its first three inputs, then YouTube, Netflix and Prime Video. */
     static final String[] OTHER_TV_TILES = {
         "input:1|HDMI 1", "input:2|HDMI 2", "input:3|HDMI 3",
         "9Ur5IzDKqV.TizenYouTube|YouTube", "org.tizen.netflix-app|Netflix", "org.tizen.primevideo|Prime Video"
     };
 
+    /** 0.23: 9 slots: the top bar (0 to 2), then up to 6 pinned apps on Apps (3 to 8; "" is an empty slot). */
+    static final int TILES = 9;
+
     List<String> tiles() {
         String s = t().getString("tiles", "");
-        String[] d = firstTv() ? DEFAULT_TILES : OTHER_TV_TILES;
-        if (s.isEmpty()) return new ArrayList<>(Arrays.asList(d));
-        List<String> l = new ArrayList<>(Arrays.asList(s.split("\n")));
-        while (l.size() < 6) l.add(d[l.size()]);
+        String[] d = firstTv() && !fresh() ? DEFAULT_TILES : OTHER_TV_TILES;
+        List<String> l = s.isEmpty() ? new ArrayList<>() : new ArrayList<>(Arrays.asList(s.split("\n", -1)));
+        while (l.size() < TILES) l.add(l.size() < d.length ? d[l.size()] : "");
+        while (l.size() > TILES) l.remove(l.size() - 1);
         return l;
     }
+
+    void tiles(List<String> all) { t().edit().putString("tiles", String.join("\n", all)).apply(); }
 
     void tile(int i, String value) {
         List<String> l = tiles();
@@ -136,7 +158,9 @@ final class Prefs {
 
     /** The app on the TV before Home was pressed, "id|name". */
     String lastApp() { return t().getString("lastApp", ""); }
-    void lastApp(String entry) { t().edit().putString("lastApp", entry).apply(); }
+    void lastApp(String entry) { t().edit().putString("lastApp", entry).putLong("lastAppAt", System.currentTimeMillis()).apply(); }
+    /** 0.23: when the app before Home was last opened or left (0 when not known). */
+    long lastAppAt() { return t().getLong("lastAppAt", 0); }
 
     /** 1.18: controls on the lock screen and in the notifications while the TV is on. */
     boolean lockControls() { return p.getBoolean("lockControls", true); }

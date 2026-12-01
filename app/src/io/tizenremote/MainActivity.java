@@ -112,12 +112,20 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         hid.setListener(s -> onHidState());
         hid.setTv(tv.slot(), tv.tvName());
         sensors = (SensorManager) getSystemService(SENSOR_SERVICE);
+        // 0.23: decided once. An install with no saved TV is fresh (first-run setup and tour, no owner-specific
+        // defaults); one that already had a TV keeps its tiles and settings and skips all of it.
+        if (prefs.install().isEmpty()) {
+            boolean fresh = tv.host().isEmpty() && tv.slots().size() <= 1;
+            prefs.install(fresh ? "fresh" : "existing");
+            if (!fresh) prefs.onboarded(true);
+        }
         build();
     }
 
     /** Builds (or rebuilds, after a theme change) the whole screen. */
     private void build() {
-        ui = new Ui(this, prefs.theme());
+        moreSheet = null;   // 0.23: the sheet belongs to the old pad
+        ui = new Ui(this, prefs);
         setTheme(ui.dark ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
         Window w = getWindow();
         w.setStatusBarColor(ui.bg);
@@ -139,7 +147,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         // pad's mode buttons can't open an app by mistake.
         // 1.14: the apps in a tray of their own, set apart from the remote below (tabs and pad) by colour and space.
         LinearLayout tray = ui.column();
-        tray.setBackground(ui.outlined(ui.dark ? 0xFF16161B : 0xFFEEEEF3, 22, ui.line));
+        tray.setBackground(ui.outlined(ui.tray, 22, ui.line));
         tray.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
         quickRow = ui.row();
         tray.addView(quickRow, new LinearLayout.LayoutParams(-1, ui.dp(52)));
@@ -170,6 +178,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         swipeBetween(playingPage);
         swipeBetween(appsPage);
 
+        // 0.23: one bottom bar for all three tabs: the volume, then Keyboard | Home | Back.
+        volumeRowView = volumeRow();
+        main.addView(volumeRowView, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(56)), 0, 12, 0, 0));
+        main.addView(bottomBar(), ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(62)), 0, 10, 0, 0));
+
         setContentView(root);
         showTab(prefs.tab());
         refreshTiles();
@@ -197,6 +210,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         modeButton.setOnClickListener(v -> {
             prefs.remoteMode(!prefs.remoteMode());
             tick();
+            if (prefs.blackInRemoteMode()) { moreSheet = null; h.post(this::build); toast(prefs.remoteMode() ? "Remote mode on" : "Remote mode off"); return; }
             updateRemoteMode();
             toast(prefs.remoteMode() ? "Remote mode on" : "Remote mode off");
         });
@@ -225,6 +239,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         power.addView(pi, new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
         power.setContentDescription("Power: hold to turn off, keep holding for the sleep timer");
         r.addView(power, ui.margins(sq(44), 8, 0, 0, 0));
+        powerButton = power;
         return r;
     }
 
@@ -261,7 +276,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         pages.setLayoutParams(lp);
     }
 
-    private int padColour() { return ui.dark ? 0xFF18181C : 0xFFFFFFFF; }
+    private int padColour() { return ui.pad; }
 
     private View tabs() {
         LinearLayout r = ui.row();
@@ -384,24 +399,257 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         il.setMargins(ui.dp(10), ui.dp(10), ui.dp(10), 0);
         padHolder.addView(invertButton, il);
         updateInvertButton();
+        moreButton = morePill();
+        FrameLayout.LayoutParams mpl = new FrameLayout.LayoutParams(-2, ui.dp(44), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        mpl.bottomMargin = ui.dp(14);
+        padHolder.addView(moreButton, mpl);
         p.addView(padHolder, new LinearLayout.LayoutParams(-1, 0, 1));
         applyPadMode();
+        return p;
+    }
 
-        volumeRowView = volumeRow();
-        p.addView(volumeRowView, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(60)), 0, 12, 0, 0));
-
-        // Keyboard | Home | Back: Back under a right thumb; the left-handed setting flips the row.
+    /** 0.23: Keyboard | Home | Back under every tab: Back under a right thumb; the left-handed setting flips the row. */
+    private View bottomBar() {
         LinearLayout bottom = ui.row();
         LinearLayout back = ui.button(Icons.BACK, "Back", ui.surface, ui.text);
-        back.setOnClickListener(v -> { tv.key("KEY_RETURN"); tick(); });
+        back.setOnClickListener(v -> { send("KEY_RETURN"); tick(); });
         LinearLayout kb = ui.button(Icons.KEYBOARD, "Keyboard", ui.surface, ui.text);
         kb.setOnClickListener(v -> showKeyboard("", false));
         boolean left = prefs.leftHanded();
-        bottom.addView(left ? back : kb, Ui.weight(1, ui.dp(66)));
-        bottom.addView(homeButton(), ui.margins(Ui.weight(1.3f, ui.dp(66)), 10, 0, 10, 0));
-        bottom.addView(left ? kb : back, Ui.weight(1, ui.dp(66)));
-        p.addView(bottom, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(66)), 0, 12, 0, 0));
-        return p;
+        bottom.addView(left ? back : kb, Ui.weight(1, -1));
+        bottom.addView(homeButton(), ui.margins(Ui.weight(1.3f, -1), 10, 0, 10, 0));
+        bottom.addView(left ? kb : back, Ui.weight(1, -1));
+        return bottom;
+    }
+
+    // MARK: - 0.23: More buttons (a pill on the pad, and the sheet it opens over the pad)
+
+    private View moreButton, moreSheet;
+
+    /** A dark glassy capsule with a soft accent glow: a small accent circle with four dots, then "More buttons". */
+    private View morePill() {
+        LinearLayout pill = ui.row();
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setColor(ui.dark ? 0xE6202026 : 0xF2FFFFFF);
+        g.setCornerRadius(ui.dp(22));
+        g.setStroke(ui.dp(1), Ui.alpha(ui.accent, 0x66));
+        pill.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(ui.dark ? 0x33FFFFFF : 0x22000000), g, null));
+        pill.setPadding(ui.dp(6), 0, ui.dp(16), 0);
+        pill.setElevation(ui.dp(8));
+        if (Build.VERSION.SDK_INT >= 28) {
+            pill.setOutlineSpotShadowColor(ui.accent);
+            pill.setOutlineAmbientShadowColor(ui.accent);
+        }
+        FrameLayout dot = new FrameLayout(this);
+        dot.setBackground(ui.round(ui.accent, 16));
+        dot.addView(ui.icon(Icons.DOTS, Color.WHITE, true, 16), new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
+        pill.addView(dot, sq(32));
+        TextView t = ui.text("More buttons", 14, ui.text, true);
+        t.setPadding(ui.dp(10), 0, 0, 0);
+        pill.addView(t);
+        pill.setClickable(true);
+        pill.setContentDescription("More buttons: Source, Guide, numbers, colours");
+        float[] downY = {0};
+        boolean[] opened = {false};
+        pill.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN: downY[0] = e.getRawY(); opened[0] = false; v.setPressed(true); return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (!opened[0] && downY[0] - e.getRawY() > ui.dp(24)) { opened[0] = true; v.setPressed(false); showMoreSheet(); }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    v.setPressed(false);
+                    if (!opened[0]) showMoreSheet();
+                    return true;
+                default: v.setPressed(false); return true;
+            }
+        });
+        return pill;
+    }
+
+    /**
+     * The sheet over the pad: Source, Guide, Info, Menu; channels, numbers and List, Mute, Exit; the colour keys;
+     * Subtitles, Stop, Play, Pause. Swipe down on its top (or Back) to close: the pad is as it was.
+     */
+    private void showMoreSheet() {
+        if (moreSheet != null) return;
+        tick();
+        LinearLayout sheet = ui.column();
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(ui.dark ? ui.surface : 0xFFF7F7FA);
+        float r = ui.dp(24), rb = ui.dp(28);
+        bg.setCornerRadii(new float[]{r, r, r, r, rb, rb, rb, rb});
+        bg.setStroke(ui.dp(1), ui.line);
+        sheet.setBackground(bg);
+        sheet.setClickable(true);
+        sheet.setElevation(ui.dp(12));
+
+        // The grab handle: swipe down (or tap) to close.
+        FrameLayout grab = new FrameLayout(this);
+        View handle = new View(this);
+        handle.setBackground(ui.round(ui.text3, 3));
+        grab.addView(handle, new FrameLayout.LayoutParams(ui.dp(40), ui.dp(5), Gravity.CENTER));
+        grab.setContentDescription("Close More buttons");
+        sheet.addView(grab, new LinearLayout.LayoutParams(-1, ui.dp(26)));
+
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout c = ui.column();
+        c.setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(14));
+        sv.addView(c);
+        sheet.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        // Source, Guide, Info, Menu
+        LinearLayout top = ui.row();
+        String[][] t = {{"Source", Icons.SOURCE, "KEY_SOURCE"}, {"Guide", Icons.GUIDE, "KEY_GUIDE"}, {"Info", Icons.INFO, "KEY_INFO"}, {"Menu", Icons.MENU, "KEY_MENU"}};
+        for (int i = 0; i < t.length; i++) top.addView(sheetKey(t[i][0], t[i][1], t[i][2], 18), ui.margins(Ui.weight(1, ui.dp(58)), i == 0 ? 0 : 8, 0, 0, 0));
+        c.addView(top);
+
+        // CH capsule | numbers | List, Mute, Exit
+        LinearLayout mid = ui.row();
+        mid.setGravity(Gravity.TOP);
+        LinearLayout ch = ui.column();
+        ch.setBackground(ui.round(ui.surface2, 26));
+        ch.setGravity(Gravity.CENTER_HORIZONTAL);
+        View chUp = sheetIcon(Icons.UP, "KEY_CHUP", "Channel up");
+        ch.addView(chUp, new LinearLayout.LayoutParams(-1, 0, 1));
+        TextView chl = ui.text("CH", 12, ui.text2, true);
+        chl.setGravity(Gravity.CENTER);
+        ch.addView(chl, new LinearLayout.LayoutParams(-1, -2));
+        View chDown = sheetIcon(Icons.DOWN, "KEY_CHDOWN", "Channel down");
+        ch.addView(chDown, new LinearLayout.LayoutParams(-1, 0, 1));
+        mid.addView(ch, new LinearLayout.LayoutParams(ui.dp(52), ui.dp(4 * 44 + 3 * 6)));
+        LinearLayout nums = ui.column();
+        String[][] n = {{"1", "KEY_1"}, {"2", "KEY_2"}, {"3", "KEY_3"}, {"4", "KEY_4"}, {"5", "KEY_5"}, {"6", "KEY_6"},
+                {"7", "KEY_7"}, {"8", "KEY_8"}, {"9", "KEY_9"}, {"PRE-CH", "KEY_PRECH"}, {"0", "KEY_0"}, {"TTX", "KEY_TTX_MIX"}};
+        for (int row = 0; row < 4; row++) {
+            LinearLayout rr = ui.row();
+            for (int col = 0; col < 3; col++) {
+                String[] k = n[row * 3 + col];
+                rr.addView(sheetKey(k[0], null, k[1], k[0].length() > 1 ? 11 : 17), ui.margins(Ui.weight(1, ui.dp(44)), col == 0 ? 0 : 6, 0, 0, 0));
+            }
+            nums.addView(rr, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(44)), 0, row == 0 ? 0 : 6, 0, 0));
+        }
+        mid.addView(nums, ui.margins(new LinearLayout.LayoutParams(0, -2, 1), 8, 0, 8, 0));
+        LinearLayout side = ui.column();
+        String[][] s = {{"List", Icons.LIST, "KEY_CH_LIST"}, {"Mute", Icons.MUTE, "KEY_MUTE"}, {"Exit", Icons.EXIT, "KEY_EXIT"}};
+        for (int i = 0; i < s.length; i++) side.addView(sheetKey(s[i][0], s[i][1], s[i][2], 11), ui.margins(new LinearLayout.LayoutParams(-1, 0, 1), 0, i == 0 ? 0 : 6, 0, 0));
+        mid.addView(side, new LinearLayout.LayoutParams(ui.dp(58), ui.dp(4 * 44 + 3 * 6)));
+        c.addView(mid, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 12, 0, 0));
+
+        // The colour keys
+        LinearLayout colours = ui.row();
+        int[][] col = {{0xFFE5484D}, {0xFF30A46C}, {0xFFF5C451}, {0xFF2F9BDB}};
+        String[] ck = {"KEY_RED", "KEY_GREEN", "KEY_YELLOW", "KEY_CYAN"};
+        String[] cn = {"Red", "Green", "Yellow", "Blue"};
+        for (int i = 0; i < 4; i++) {
+            View pill = new View(this);
+            pill.setBackground(ui.pressable(col[i][0], 8));
+            pill.setClickable(true);
+            pill.setContentDescription(cn[i]);
+            String key = ck[i];
+            pill.setOnClickListener(v -> { send(key); tick(); });
+            colours.addView(pill, ui.margins(Ui.weight(1, ui.dp(16)), i == 0 ? 0 : 8, 0, 0, 0));
+        }
+        c.addView(colours, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(16)), 4, 14, 4, 0));
+
+        // Subtitles | Stop | Play | Pause
+        LinearLayout seg = ui.row();
+        seg.setBackground(ui.round(ui.surface2, 16));
+        seg.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
+        String[][] sg = {{"Subtitles", Icons.SUBTITLES, "KEY_CAPTION"}, {"Stop", Icons.STOP, "KEY_STOP"}, {"Play", Icons.PLAY, "KEY_PLAY"}, {"Pause", Icons.PAUSE, "KEY_PAUSE"}};
+        for (int i = 0; i < sg.length; i++) {
+            LinearLayout b = ui.row();
+            b.setGravity(Gravity.CENTER);
+            b.setBackground(ui.pressable(ui.surface2, 12));
+            boolean solid = sg[i][1].equals(Icons.PLAY) || sg[i][1].equals(Icons.PAUSE) || sg[i][1].equals(Icons.STOP);
+            b.addView(ui.icon(sg[i][1], ui.text, solid, 16));
+            TextView l = ui.text(sg[i][0], 12, ui.text2, true);
+            l.setPadding(ui.dp(6), 0, 0, 0);
+            if (i == 0) b.addView(l);
+            b.setClickable(true);
+            b.setContentDescription(sg[i][0]);
+            String key = sg[i][2];
+            b.setOnClickListener(v -> { send(key); tick(); });
+            seg.addView(b, new LinearLayout.LayoutParams(0, ui.dp(40), i == 0 ? 1.6f : 1));
+        }
+        c.addView(seg, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 14, 0, 0));
+
+        // Swipe down on the handle (or on the sheet's first row of space) closes it; so does a tap on the handle.
+        float[] downY = {0};
+        grab.setOnTouchListener((v, e) -> {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { downY[0] = e.getRawY(); return true; }
+            if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                float d = Math.max(0, e.getRawY() - downY[0]);
+                sheet.setTranslationY(d);
+                return true;
+            }
+            if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                float d = e.getRawY() - downY[0];
+                if (d > ui.dp(60) || d < ui.dp(6)) closeMoreSheet();
+                else sheet.animate().translationY(0).setDuration(150).start();
+            }
+            return true;
+        });
+
+        moreSheet = sheet;
+        padHolder.addView(sheet, new FrameLayout.LayoutParams(-1, -1));
+        moreButton.setVisibility(View.GONE);
+        sheet.setTranslationY(ui.dp(400));
+        sheet.animate().translationY(0).setDuration(220).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+    }
+
+    private void closeMoreSheet() {
+        View s = moreSheet;
+        if (s == null) return;
+        moreSheet = null;
+        s.animate().translationY(s.getHeight()).setDuration(180).withEndAction(() -> {
+            if (s.getParent() != null) ((ViewGroup) s.getParent()).removeView(s);
+        }).start();
+        if (moreButton != null) moreButton.setVisibility(View.VISIBLE);
+    }
+
+    /** A rounded-square key on the sheet: an icon over a small label, or a label alone (the numbers). */
+    private View sheetKey(String label, String svg, String key, float textSp) {
+        LinearLayout b = ui.column();
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(ui.pressable(ui.surface2, 14));
+        if (svg != null) b.addView(ui.icon(svg, ui.text, false, 18));
+        TextView t = ui.text(label, svg != null ? 11 : textSp, svg != null ? ui.text2 : ui.text, svg == null);
+        t.setGravity(Gravity.CENTER);
+        if (svg != null) t.setPadding(0, ui.dp(3), 0, 0);
+        b.addView(t);
+        b.setClickable(true);
+        b.setContentDescription(label);
+        b.setOnClickListener(v -> { send(key); tick(); });
+        return b;
+    }
+
+    private View sheetIcon(String svg, String key, String label) {
+        FrameLayout f = new FrameLayout(this);
+        f.setBackground(ui.pressable(ui.surface2, 26));
+        f.addView(ui.icon(svg, ui.text, false, 20), new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
+        f.setClickable(true);
+        f.setContentDescription(label);
+        f.setOnClickListener(v -> { send(key); tick(); });
+        return f;
+    }
+
+    // MARK: - 0.23: a press that can't reach the TV: a short buzz and "Not sent"
+
+    private long notSentAt;
+
+    /** Sends a key, or says it wasn't sent. */
+    private void send(String key) {
+        if (tv.connected()) { tv.key(key); return; }
+        notSent();
+    }
+
+    private void notSent() {
+        Views.strongTick(root, prefs.vibration());
+        long now = SystemClockNow();
+        if (now - notSentAt > 2000) { notSentAt = now; toast("Not sent: not connected to the TV"); }
     }
 
     private View homeButton() {
@@ -450,7 +698,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (volumeRowView != null) {
             // The pad reaches further down in Mouse mode.
             ViewGroup.LayoutParams lp = volumeRowView.getLayoutParams();
-            if (lp != null) { lp.height = ui.dp(isMouse ? 48 : 60); volumeRowView.setLayoutParams(lp); }
+            if (lp != null) { lp.height = ui.dp(isMouse ? 48 : 56); volumeRowView.setLayoutParams(lp); }
         }
         updateMouseCover();
         for (int i = 0; i < padModes.getChildCount(); i++) {
@@ -465,11 +713,16 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         LinearLayout r = ui.row();
         r.setBackground(ui.round(ui.surface, 20));
         r.setPadding(ui.dp(6), 0, ui.dp(6), 0);
-        FrameLayout down = circleFlat(Icons.VOL_DOWN);
+        // 0.23: the speaker mutes (and unmutes); − and + step the volume.
+        FrameLayout mute = circleFlat(Icons.VOL_UP);
+        mute.setContentDescription("Mute");
+        mute.setOnClickListener(v -> { if (!tv.connected()) { notSent(); return; } tv.key("KEY_MUTE"); tick(); toast("Mute"); });
+        r.addView(mute, sq(44));
+        FrameLayout down = circleFlat(Icons.MINUS);
         down.setContentDescription("Volume down; hold to mute");
-        down.setOnClickListener(v -> { stepVolume(-1); tick(); });
+        down.setOnClickListener(v -> { if (!tv.connected()) { notSent(); return; } stepVolume(-1); tick(); });
         down.setOnLongClickListener(v -> { tv.key("KEY_MUTE"); tick(); toast("Mute"); return true; });
-        r.addView(down, sq(48));
+        r.addView(down, sq(44));
         FrameLayout mid = new FrameLayout(this);
         volumeBar = new Views.VolumeBar(this, ui, level -> { tv.setVolume(level); volumeNumber.setText(String.valueOf(level)); });
         mid.addView(volumeBar, new FrameLayout.LayoutParams(-1, -1));
@@ -479,10 +732,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         volumeNumber = ui.text("", 14, ui.text, true);
         volumeNumber.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         r.addView(volumeNumber, new LinearLayout.LayoutParams(ui.dp(34), -1));
-        FrameLayout up = circleFlat(Icons.VOL_UP);
+        FrameLayout up = circleFlat(Icons.PLUS);
         up.setContentDescription("Volume up");
-        up.setOnClickListener(v -> { stepVolume(1); tick(); });
-        r.addView(up, sq(48));
+        up.setOnClickListener(v -> { if (!tv.connected()) { notSent(); return; } stepVolume(1); tick(); });
+        r.addView(up, sq(44));
         return r;
     }
 
@@ -530,60 +783,84 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private LinearLayout playingPage() {
         LinearLayout p = ui.column();
         p.setGravity(Gravity.CENTER_HORIZONTAL);
+        // 0.23: the big pause in the middle, Subtitles and Audio either side.
         LinearLayout big = ui.row();
         big.setGravity(Gravity.CENTER);
-        big.addView(skipButton(Icons.REWIND, "Back", "KEY_LEFT"), sq(92));
+        big.addView(roundKey(Icons.SUBTITLES, "Subtitles", "KEY_CAPTION"), sq(64));
         FrameLayout play = new FrameLayout(this);
-        play.setBackground(ui.pressable(ui.dark ? 0xFFF5F5F7 : 0xFF1C1C1E, 62));
-        playIcon = ui.icon(Icons.PAUSE, ui.dark ? 0xFF111111 : Color.WHITE, true, 44);
-        play.addView(playIcon, new FrameLayout.LayoutParams(ui.dp(44), ui.dp(44), Gravity.CENTER));
+        play.setBackground(ui.pressable(ui.dark ? 0xFFF5F5F7 : 0xFF1C1C1E, 58));
+        playIcon = ui.icon(Icons.PAUSE, ui.dark ? 0xFF111111 : Color.WHITE, true, 42);
+        play.addView(playIcon, new FrameLayout.LayoutParams(ui.dp(42), ui.dp(42), Gravity.CENTER));
         play.setClickable(true);
         play.setContentDescription("Pause or play");
         play.setOnClickListener(v -> playPause());
-        big.addView(play, ui.margins(sq(124), 22, 0, 22, 0));
-        big.addView(skipButton(Icons.FORWARD, "Forward", "KEY_RIGHT"), sq(92));
-        p.addView(big, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 24, 0, 0));
+        big.addView(play, ui.margins(sq(116), 26, 0, 26, 0));
+        big.addView(roundKey(Icons.AUDIO, "Audio", "KEY_MTS"), sq(64));
+        p.addView(big, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 18, 0, 0));
+        LinearLayout labels = ui.row();
+        labels.setGravity(Gravity.CENTER);
+        TextView ls = ui.text("Subtitles", 11, ui.text3, true), la = ui.text("Audio", 11, ui.text3, true);
+        ls.setGravity(Gravity.CENTER); la.setGravity(Gravity.CENTER);
+        labels.addView(ls, new LinearLayout.LayoutParams(ui.dp(64), -2));
+        labels.addView(new View(this), new LinearLayout.LayoutParams(ui.dp(116 + 52), 1));
+        labels.addView(la, new LinearLayout.LayoutParams(ui.dp(64), -2));
+        p.addView(labels, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 6, 0, 0));
 
+        // The skip box: rewind and forward (tap or hold), and the slider between them (drag the dot further).
+        LinearLayout box = ui.column();
+        box.setBackground(ui.outlined(ui.pad, 24, ui.line));
+        box.setPadding(ui.dp(12), ui.dp(14), ui.dp(12), ui.dp(12));
+        LinearLayout row = ui.row();
+        row.addView(skipButton(Icons.REWIND, "Skip back", "KEY_LEFT"), sq(56));
         Views.Scrub scrub = new Views.Scrub(this, ui, this);
-        scrub.setBackground(ui.outlined(ui.dark ? 0xFF18181C : 0xFFFFFFFF, 24, ui.line));
-        p.addView(scrub, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(120)), 0, 28, 0, 0));
+        row.addView(scrub, ui.margins(new LinearLayout.LayoutParams(0, ui.dp(56), 1), 10, 0, 10, 0));
+        row.addView(skipButton(Icons.FORWARD, "Skip forward", "KEY_RIGHT"), sq(56));
+        box.addView(row);
+        TextView how = ui.text("Tap << or >> to skip · Drag the dot to skip further", 12, ui.text3, false);
+        how.setGravity(Gravity.CENTER);
+        box.addView(how, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 12, 0, 0));
+        skipBox = box;
+        p.addView(box, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 22, 0, 0));
 
         LinearLayout opts = ui.row();
         LinearLayout controls = ui.button(Icons.CONTROLS, "Show controls", ui.surface, ui.text);
-        controls.setOnClickListener(v -> { tv.key("KEY_UP"); tick(); });
-        opts.addView(controls, Ui.weight(1, ui.dp(70)));
+        controls.setOnClickListener(v -> { send("KEY_UP"); tick(); });
+        opts.addView(controls, Ui.weight(1, ui.dp(66)));
         LinearLayout ok = ui.button(Icons.SKIP, "OK / Skip intro", ui.surface, ui.text);
-        ok.setOnClickListener(v -> { tv.key("KEY_ENTER"); tick(); });
-        opts.addView(ok, ui.margins(Ui.weight(1, ui.dp(70)), 10, 0, 0, 0));
-        p.addView(opts, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(70)), 0, 16, 0, 0));
-
-        LinearLayout bottom = ui.row();
-        LinearLayout back = ui.button(Icons.BACK, "Back", ui.surface, ui.text);
-        back.setOnClickListener(v -> { tv.key("KEY_RETURN"); tick(); });
-        bottom.addView(back, Ui.weight(1, ui.dp(62)));
-        LinearLayout vol = ui.row();
-        vol.setBackground(ui.round(ui.surface, 20));
-        FrameLayout down = circleFlat(Icons.VOL_DOWN);
-        down.setOnClickListener(v -> { tv.key("KEY_VOLDOWN"); tick(); });
-        vol.addView(down, sq(52));
-        TextView lbl = ui.text("VOLUME", 12, ui.text3, true);
-        lbl.setGravity(Gravity.CENTER);
-        vol.addView(lbl, new LinearLayout.LayoutParams(0, -2, 1));
-        FrameLayout up = circleFlat(Icons.VOL_UP);
-        up.setOnClickListener(v -> { tv.key("KEY_VOLUP"); tick(); });
-        vol.addView(up, sq(52));
-        bottom.addView(vol, ui.margins(Ui.weight(2, ui.dp(62)), 10, 0, 0, 0));
-        p.addView(bottom, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(62)), 0, 16, 0, 0));
+        ok.setOnClickListener(v -> { send("KEY_ENTER"); tick(); });
+        opts.addView(ok, ui.margins(Ui.weight(1, ui.dp(66)), 10, 0, 0, 0));
+        p.addView(opts, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(66)), 0, 14, 0, 0));
         return p;
     }
 
+    private View skipBox;
+
+    /** A round button that sends one key (Subtitles, Audio). */
+    private View roundKey(String svg, String label, String key) {
+        FrameLayout f = new FrameLayout(this);
+        f.setBackground(ui.pressable(ui.surface, 32));
+        f.addView(ui.icon(svg, ui.text, false, 24), new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
+        f.setClickable(true);
+        f.setContentDescription(label);
+        f.setOnClickListener(v -> { send(key); tick(); });
+        return f;
+    }
+
+    /** 0.23: round, no numbers: a tap skips once, holding repeats. */
     private View skipButton(String svg, String label, String key) {
-        LinearLayout b = ui.button(svg, label, ui.surface, ui.text);
-        b.setBackground(ui.pressable(ui.surface, 46));
+        FrameLayout b = new FrameLayout(this);
+        b.setBackground(ui.pressable(ui.surface2, 28));
+        b.addView(ui.icon(svg, ui.text, false, 24), new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
+        b.setClickable(true);
+        b.setContentDescription(label);
         Runnable[] rep = new Runnable[1];
-        rep[0] = () -> { tv.key(key); tick(); h.postDelayed(rep[0], 160); };
+        rep[0] = () -> { if (!tv.connected()) return; tv.key(key); tick(); h.postDelayed(rep[0], 160); };
         b.setOnTouchListener((v, e) -> {
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { v.setPressed(true); tv.key(key); tick(); h.postDelayed(rep[0], 450); }
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                v.setPressed(true);
+                if (!tv.connected()) { notSent(); return true; }
+                tv.key(key); tick(); h.postDelayed(rep[0], 450);
+            }
             else if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) { v.setPressed(false); h.removeCallbacks(rep[0]); }
             return true;
         });
@@ -592,37 +869,74 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     // MARK: - Apps screen
 
+    /**
+     * 0.23, one scrolling page: Continue on (the app before Home), Recent (small pills on one line), the pinned apps
+     * (identical cards, hold to change) and every app on the TV, A to Z, with a search field.
+     */
     private LinearLayout appsPage() {
         ScrollView s = new ScrollView(this);
+        s.setVerticalScrollBarEnabled(false);
         LinearLayout p = ui.column();
-        tileGrid = ui.column();
-        p.addView(tileGrid);
-        TextView rl = ui.text("RECENT", 12, ui.text3, true);
-        rl.setLetterSpacing(0.06f);
-        p.addView(rl, ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 20, 0, 10));
+        p.setPadding(0, 0, 0, ui.dp(16));
+        continueBox = new FrameLayout(this);
+        p.addView(continueBox, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout recent = ui.row();
+        recent.addView(ui.icon(Icons.CLOCK, ui.text3, false, 16));
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
         recentRow = ui.row();
         hs.addView(recentRow);
-        p.addView(hs, new LinearLayout.LayoutParams(-1, ui.dp(46)));
-        LinearLayout all = ui.row();
-        all.setBackground(ui.pressable(ui.surface, 18));
-        all.setPadding(ui.dp(18), 0, ui.dp(14), 0);
-        all.addView(ui.icon(Icons.APPS, ui.text, false, 20));
-        TextView at = ui.text("All apps on the TV", 15, ui.text, true);
-        at.setPadding(ui.dp(12), 0, 0, 0);
-        all.addView(at, new LinearLayout.LayoutParams(0, -2, 1));
-        all.addView(ui.icon(Icons.CHEVRON, ui.text2, false, 18));
-        all.setClickable(true);
-        all.setOnClickListener(v -> showAllApps(-1));
-        p.addView(all, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(56)), 0, 16, 0, 0));
+        recent.addView(hs, ui.margins(new LinearLayout.LayoutParams(0, ui.dp(34), 1), 10, 0, 0, 0));
+        recent.setContentDescription("Recently opened");
+        recentLine = recent;
+        p.addView(recent, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(34)), 4, 14, 0, 0));
+
+        p.addView(sectionLabel("PINNED"), ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 20, 0, 10));
+        tileGrid = ui.column();
+        p.addView(tileGrid);
         TextView hint = ui.text("Hold a tile to change it", 12, ui.text3, false);
         hint.setGravity(Gravity.CENTER);
-        p.addView(hint, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 12, 0, 0));
+        p.addView(hint, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 10, 0, 0));
+
+        p.addView(sectionLabel("ALL APPS"), ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 22, 0, 10));
+        appsSearch = new EditText(this);
+        appsSearch.setHint("Search apps");
+        appsSearch.setSingleLine(true);
+        appsSearch.setTextColor(ui.text);
+        appsSearch.setHintTextColor(ui.text3);
+        appsSearch.setTextSize(15);
+        appsSearch.setBackground(ui.round(ui.surface, 14));
+        appsSearch.setPadding(ui.dp(14), 0, ui.dp(14), 0);
+        appsSearch.setCompoundDrawablePadding(ui.dp(10));
+        android.graphics.drawable.Drawable mag = Icons.of(Icons.SEARCH, ui.text3, false);
+        mag.setBounds(0, 0, ui.dp(18), ui.dp(18));
+        appsSearch.setCompoundDrawables(mag, null, null, null);
+        appsSearch.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence cs, int a, int b, int c) {}
+            public void onTextChanged(CharSequence cs, int a, int b, int c) {}
+            public void afterTextChanged(Editable e) { fillAppList(appsList, e.toString(), -1); }
+        });
+        p.addView(appsSearch, new LinearLayout.LayoutParams(-1, ui.dp(46)));
+        appsList = ui.column();
+        p.addView(appsList, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 4, 0, 0));
         s.addView(p);
+        appsScroll = s;
         LinearLayout wrap = ui.column();
         wrap.addView(s, new LinearLayout.LayoutParams(-1, -1));
         return wrap;
+    }
+
+    private FrameLayout continueBox;
+    private View recentLine;
+    private EditText appsSearch;
+    private LinearLayout appsList;
+    private ScrollView appsScroll;
+
+    private TextView sectionLabel(String s) {
+        TextView t = ui.text(s, 12, ui.text3, true);
+        t.setLetterSpacing(0.08f);
+        return t;
     }
 
     private static String idOf(String entry) { int i = entry.indexOf('|'); return i < 0 ? entry : entry.substring(0, i); }
@@ -635,29 +949,196 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             View q = tileView(tiles.get(i), i, true);
             quickRow.addView(q, ui.margins(new LinearLayout.LayoutParams(0, -1, 1), i == 0 ? 0 : 8, 0, 0, 0));
         }
+        // Pinned: slots 3 to 8, leaving out what the top bar has, and one "Pin an app" where a slot is free.
         tileGrid.removeAllViews();
-        for (int row = 0; row < 3; row++) {
+        List<String> top = new ArrayList<>();
+        for (int i = 0; i < 3; i++) top.add(idOf(tiles.get(i)));
+        List<View> cards = new ArrayList<>();
+        int free = -1;
+        for (int i = 3; i < Prefs.TILES; i++) {
+            String e = tiles.get(i);
+            if (idOf(e).isEmpty()) { if (free < 0) free = i; continue; }
+            if (top.contains(idOf(e))) continue;
+            cards.add(tileView(e, i, false));
+        }
+        if (free >= 0) cards.add(pinCard(free));
+        for (int row = 0; row * 2 < cards.size(); row++) {
             LinearLayout r = ui.row();
             for (int col = 0; col < 2; col++) {
                 int i = row * 2 + col;
-                r.addView(tileView(tiles.get(i), i, false), ui.margins(new LinearLayout.LayoutParams(0, ui.dp(70), 1), col == 0 ? 0 : 10, 0, 0, 0));
+                View v = i < cards.size() ? cards.get(i) : new View(this);
+                r.addView(v, ui.margins(new LinearLayout.LayoutParams(0, ui.dp(66), 1), col == 0 ? 0 : 10, 0, 0, 0));
             }
-            tileGrid.addView(r, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(70)), 0, row == 0 ? 0 : 10, 0, 0));
+            tileGrid.addView(r, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(66)), 0, row == 0 ? 0 : 10, 0, 0));
         }
-        recentRow.removeAllViews();
+
+        // Continue on: the app before Home (else the newest one opened).
         String last = prefs.lastApp();
-        if (!last.isEmpty()) recentRow.addView(chip("Continue " + nameOf(last), true, v -> open(last)));
-        List<String> tileIds = new ArrayList<>();
-        for (String t : tiles) tileIds.add(idOf(t));
+        if (last.isEmpty()) for (String e : prefs.recent()) if (!idOf(e).startsWith("input:")) { last = e; break; }
+        continueBox.removeAllViews();
+        continueBox.addView(continueCard(last), new FrameLayout.LayoutParams(-1, ui.dp(96)));
+
+        // Recent: up to 4 small pills, not counting the Continue app.
+        recentRow.removeAllViews();
+        int n = 0;
         for (String e : prefs.recent()) {
-            if (tileIds.contains(idOf(e)) || e.equals(last)) continue;
-            recentRow.addView(chip(nameOf(e), false, v -> open(e)));
+            if (idOf(e).equals(idOf(last)) || n >= 4) continue;
+            recentRow.addView(recentPill(e));
+            n++;
         }
-        if (recentRow.getChildCount() == 0) {
-            TextView none = ui.text("Apps you open from here show up here", 13, ui.text3, false);
-            none.setPadding(ui.dp(6), ui.dp(14), 0, 0);
-            recentRow.addView(none);
+        recentLine.setVisibility(n == 0 ? View.GONE : View.VISIBLE);
+        if (appsList != null && appsList.getChildCount() == 0) fillAppList(appsList, appsSearch.getText().toString(), -1);
+        updateSub();
+    }
+
+    /** The Continue card: uniform and dark, its soft glow tinted with the app icon's own colour. */
+    private View continueCard(String entry) {
+        FrameLayout card = new FrameLayout(this);
+        int base = ui.dark ? (ui.black ? 0xFF0E0E11 : 0xFF17171C) : ui.surface;
+        card.setBackground(ui.outlined(base, 22, ui.line));
+        card.setClipToOutline(true);
+        View glow = new View(this);
+        card.addView(glow, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout row = ui.row();
+        row.setPadding(ui.dp(14), 0, ui.dp(14), 0);
+        card.addView(row, new FrameLayout.LayoutParams(-1, -1));
+        if (entry.isEmpty()) {
+            LinearLayout names = ui.column();
+            names.addView(ui.text("CONTINUE ON", 11, ui.text3, true));
+            TextView t = ui.text("Apps you open show up here", 15, ui.text2, false);
+            t.setPadding(0, ui.dp(6), 0, 0);
+            names.addView(t);
+            row.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+            return card;
         }
+        String id = idOf(entry), name = nameOf(entry);
+        FrameLayout ib = new FrameLayout(this);
+        ib.setBackground(ui.round(ui.surface2, 14));
+        ImageView img = new ImageView(this);
+        img.setImageDrawable(Icons.of(Icons.APP, ui.text2, false));
+        ib.addView(img, new FrameLayout.LayoutParams(ui.dp(26), ui.dp(26), Gravity.CENTER));
+        row.addView(ib, sq(56));
+        loadIcon(id, bmp -> {
+            img.setImageDrawable(new BitmapDrawable(getResources(), bmp));
+            img.setLayoutParams(new FrameLayout.LayoutParams(ui.dp(56), ui.dp(56), Gravity.CENTER));
+            roundClip(img, 14);
+            int tint = averageColour(bmp);
+            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+            g.setGradientType(android.graphics.drawable.GradientDrawable.RADIAL_GRADIENT);
+            g.setGradientRadius(ui.dp(220));
+            g.setGradientCenter(0.1f, 0.5f);
+            g.setColors(new int[]{Ui.alpha(tint, ui.dark ? 0x55 : 0x33), Ui.alpha(tint, 0)});
+            glow.setBackground(g);
+        });
+        LinearLayout names = ui.column();
+        names.setPadding(ui.dp(14), 0, ui.dp(8), 0);
+        TextView k = ui.text("CONTINUE ON", 11, ui.text3, true);
+        k.setLetterSpacing(0.08f);
+        names.addView(k);
+        TextView nm = ui.text(name, 18, ui.text, true);
+        nm.setSingleLine(true);
+        nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        nm.setPadding(0, ui.dp(4), 0, ui.dp(4));
+        names.addView(nm);
+        String ago = ago(prefs.lastAppAt());
+        names.addView(ui.text("Where you left off" + (ago.isEmpty() ? "" : " · " + ago), 12, ui.text2, false));
+        row.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+        FrameLayout play = new FrameLayout(this);
+        play.setBackground(ui.round(ui.accent, 22));
+        play.addView(ui.icon(Icons.PLAY, Color.WHITE, true, 18), new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER));
+        row.addView(play, sq(44));
+        card.setForeground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(ui.dark ? 0x33FFFFFF : 0x22000000), null, ui.round(Color.WHITE, 22)));
+        card.setClickable(true);
+        card.setContentDescription("Continue on " + name);
+        card.setOnClickListener(v -> { tick(); open(entry); });
+        return card;
+    }
+
+    /** A small dashed pill for a recently opened app or input: its mini icon and name. */
+    private View recentPill(String entry) {
+        String id = idOf(entry);
+        LinearLayout pill = ui.row();
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setCornerRadius(ui.dp(17));
+        g.setStroke(ui.dp(1), ui.text3, ui.dp(4), ui.dp(3));
+        pill.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(ui.dark ? 0x33FFFFFF : 0x22000000), g, ui.round(Color.WHITE, 17)));
+        pill.setPadding(ui.dp(5), 0, ui.dp(12), 0);
+        ImageView img = new ImageView(this);
+        img.setImageDrawable(Icons.of(id.startsWith("input:") ? Icons.MONITOR : Icons.APP, ui.text2, false));
+        pill.addView(img, sq(22));
+        if (!id.startsWith("input:")) loadIcon(id, bmp -> { img.setImageDrawable(new BitmapDrawable(getResources(), bmp)); roundClip(img, 6); });
+        TextView t = ui.text(displayName(entry), 13, ui.text, true);
+        t.setPadding(ui.dp(7), 0, 0, 0);
+        t.setSingleLine(true);
+        pill.addView(t);
+        pill.setClickable(true);
+        pill.setContentDescription(displayName(entry));
+        pill.setOnClickListener(v -> { tick(); open(entry); });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, ui.dp(34));
+        lp.setMargins(0, 0, ui.dp(8), 0);
+        pill.setLayoutParams(lp);
+        return pill;
+    }
+
+    /** An empty pinned slot: tap to pick an app for it. */
+    private View pinCard(int index) {
+        LinearLayout t = ui.row();
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setCornerRadius(ui.dp(16));
+        g.setStroke(ui.dp(1.5f), ui.line, ui.dp(5), ui.dp(4));
+        t.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(ui.dark ? 0x33FFFFFF : 0x22000000), g, ui.round(Color.WHITE, 16)));
+        t.setGravity(Gravity.CENTER);
+        t.addView(ui.icon(Icons.PLUS, ui.text2, false, 18));
+        TextView n = ui.text("Pin an app", 14, ui.text2, true);
+        n.setPadding(ui.dp(8), 0, 0, 0);
+        t.addView(n);
+        t.setClickable(true);
+        t.setOnClickListener(v -> { tick(); showAllApps(index); });
+        return t;
+    }
+
+    private void roundClip(View v, float r) {
+        v.setClipToOutline(true);
+        v.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View x, android.graphics.Outline o) { o.setRoundRect(0, 0, x.getWidth(), x.getHeight(), ui.dp(r)); }
+        });
+    }
+
+    /** The icon's average colour, brightened a little so the glow shows on a dark card. */
+    private static int averageColour(Bitmap b) {
+        try {
+            Bitmap one = Bitmap.createScaledBitmap(b, 1, 1, true);
+            int c = one.getPixel(0, 0);
+            float[] hsv = new float[3];
+            Color.colorToHSV(c, hsv);
+            hsv[2] = Math.max(hsv[2], 0.75f);
+            return Color.HSVToColor(hsv);
+        } catch (RuntimeException e) {
+            return 0xFF3B6EF0;
+        }
+    }
+
+    /** "just now", "12 min ago", "3 h ago", "2 days ago"; "" when not known. */
+    private static String ago(long at) {
+        if (at <= 0) return "";
+        long m = (System.currentTimeMillis() - at) / 60_000;
+        if (m < 1) return "just now";
+        if (m < 60) return m + " min ago";
+        if (m < 60 * 24) return (m / 60) + " h ago";
+        long d = m / (60 * 24);
+        return d == 1 ? "yesterday" : d + " days ago";
+    }
+
+    /** A tile's name, or for an input still called "HDMI n", the TV's own name for it. */
+    private String displayName(String entry) {
+        String id = idOf(entry), name = nameOf(entry);
+        if (id.startsWith("input:") && name.replace(" ", "").equalsIgnoreCase("HDMI" + id.substring(6))) {
+            try { String n = tv.inputName(Integer.parseInt(id.substring(6))); if (!n.isEmpty()) return n; } catch (NumberFormatException ignored) {}
+        }
+        return name;
     }
 
     private TextView chip(String label, boolean strong, View.OnClickListener l) {
@@ -684,12 +1165,33 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         t.setBackground(current ? rippleOutlined(ui.accentSoft, ui.accent) : rippleOutlined(ui.surface, ui.line));
         t.setPadding(ui.dp(quick ? 8 : 12), 0, ui.dp(8), 0);
         FrameLayout ib = new FrameLayout(this);
-        int boxColor = id.equals("input:4") ? 0xFF0A4FBF : id.startsWith("input:") ? 0xFF48484F : 0x00000000;
+        boolean console = id.equals("input:4") || name.toLowerCase(Locale.ROOT).matches(".*(ps[345]|playstation|xbox|nintendo|switch).*");
+        int boxColor = console ? 0xFF0A4FBF : id.startsWith("input:") ? 0xFF48484F : 0x00000000;
         int box = quick ? 32 : 44;
         ImageView img = new ImageView(this);
-        if (id.startsWith("input:")) {
+        if (!quick) {
+            // 0.23: pinned cards are all alike: the icon (or the input's sign) in the theme's own rounded square.
+            ib.setBackground(ui.round(ui.surface2, 13));
+            if (id.startsWith("input:")) {
+                img.setImageDrawable(Icons.of(console ? Icons.GAMEPAD : Icons.MONITOR, ui.text, false));
+                ib.addView(img, new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
+            } else {
+                img.setImageDrawable(Icons.of(Icons.APP, ui.text2, false));
+                ib.addView(img, new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
+                loadIcon(id, bmp -> {
+                    img.setImageDrawable(new BitmapDrawable(getResources(), bmp));
+                    img.setLayoutParams(new FrameLayout.LayoutParams(ui.dp(32), ui.dp(32), Gravity.CENTER));
+                    roundClip(img, 9);
+                });
+            }
+        } else if (id.isEmpty()) {
+            ib.setBackground(ui.round(ui.surface2, 10));
+            img.setImageDrawable(Icons.of(Icons.PLUS, ui.text2, false));
+            ib.addView(img, new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER));
+            name = "Add";
+        } else if (id.startsWith("input:")) {
             ib.setBackground(ui.round(boxColor, quick ? 10 : 12));
-            img.setImageDrawable(Icons.of(id.equals("input:4") ? Icons.GAMEPAD : Icons.MONITOR, Color.WHITE, false));
+            img.setImageDrawable(Icons.of(console ? Icons.GAMEPAD : Icons.MONITOR, Color.WHITE, false));
             ib.addView(img, new FrameLayout.LayoutParams(ui.dp(quick ? 18 : 24), ui.dp(quick ? 18 : 24), Gravity.CENTER));
         } else {
             ib.setBackground(ui.round(ui.surface2, quick ? 10 : 12));
@@ -723,7 +1225,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         t.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
         t.setClickable(true);
         t.setContentDescription(name);
-        t.setOnClickListener(v -> { tick(); open(entry); });
+        t.setOnClickListener(v -> { tick(); if (id.isEmpty()) showAllApps(index); else open(entry); });
         t.setOnLongClickListener(v -> { tick(); showAllApps(index); return true; });
         return t;
     }
@@ -774,7 +1276,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** Opens a tile or a recent entry: an input (HDMI) or an app (1.18: the same as the widget's and lock screen's). */
     private void open(String entry) {
         String id = idOf(entry);
-        if (!tv.connected()) { toast("Not connected to the TV"); return; }
+        if (id.isEmpty()) return;
+        if (!tv.connected()) { notSent(); return; }
         nowOnTv = id;
         if (id.startsWith("input:")) {
             Actions.openInput(this, id, this::toast);
@@ -787,7 +1290,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     private void goHome() {
         tick();
-        if (!tv.connected()) { toast("Not connected to the TV"); return; }
+        if (!tv.connected()) { notSent(); return; }
         if (!nowOnTv.isEmpty() && !nowOnTv.startsWith("input:")) {
             for (String e : prefs.recent()) if (idOf(e).equals(nowOnTv)) { prefs.lastApp(e); break; }
         }
@@ -815,7 +1318,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         FrameLayout back = circle(Icons.LEFT);
         back.setOnClickListener(v -> closePanel(allAppsPanel));
         head.addView(back, sq(44));
-        TextView title = ui.text(forTile >= 0 ? "Choose tile " + (forTile + 1) : "All apps on the TV", 20, ui.text, true);
+        TextView title = ui.text(forTile < 0 ? "All apps on the TV" : forTile < 3 ? "Top bar button " + (forTile + 1) : "Pin an app", 20, ui.text, true);
         title.setPadding(ui.dp(14), 0, 0, 0);
         head.addView(title);
         p.addView(head);
@@ -831,7 +1334,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         LinearLayout list = ui.column();
         sv.addView(list);
         p.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
-        Runnable fill = () -> fillAppList(list, search.getText().toString());
+        Runnable fill = () -> fillAppList(list, search.getText().toString(), forTile);
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             public void onTextChanged(CharSequence s, int a, int b, int c) {}
@@ -843,10 +1346,12 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         root.addView(p, new FrameLayout.LayoutParams(-1, -1));
     }
 
-    private void fillAppList(LinearLayout list, String q) {
+    /** The TV's apps A to Z (and its inputs when picking a tile); forTile: the tile being picked, or -1 to open. */
+    private void fillAppList(LinearLayout list, String q, int forTile) {
+        if (list == null) return;
         list.removeAllViews();
         List<String[]> entries = new ArrayList<>();
-        if (pickingTile >= 0) for (int i = 1; i <= 4; i++) entries.add(new String[]{"input:" + i, "HDMI " + i});
+        if (forTile >= 0) for (int i = 1; i <= 4; i++) entries.add(new String[]{"input:" + i, displayName("input:" + i + "|HDMI " + i)});
         for (Tv.App a : tv.apps()) if (!a.id.equals(Tv.FREE_MY_TV)) entries.add(new String[]{a.id, a.name});
         Collections.sort(entries, (a, b) -> a[1].compareToIgnoreCase(b[1]));
         String ql = q.trim().toLowerCase(Locale.ROOT);
@@ -880,9 +1385,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             row.setClickable(true);
             row.setOnClickListener(v -> {
                 String entry = e[0] + "|" + e[1];
-                if (pickingTile >= 0) { prefs.tile(pickingTile, entry); refreshTiles(); toast(e[1] + " is now tile " + (pickingTile + 1)); }
-                else open(entry);
-                closePanel(allAppsPanel);
+                if (forTile >= 0) {
+                    prefs.tile(forTile, entry);
+                    refreshTiles();
+                    toast(forTile < 3 ? e[1] + " is now in the top bar" : e[1] + " is pinned");
+                    closePanel(allAppsPanel);
+                } else {
+                    open(entry);
+                    if (list != appsList) closePanel(allAppsPanel);
+                }
             });
             list.addView(row);
         }
@@ -903,6 +1414,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (p == allAppsPanel) allAppsPanel = null;
         if (p == settingsPanel) settingsPanel = null;
         if (p == setupPanel) setupPanel = null;
+        if (p == onboardPanel) onboardPanel = null;
     }
 
     // MARK: - Keyboard
@@ -1075,14 +1587,17 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         panel.addView(head);
 
         ScrollView sv = new ScrollView(this);
+        settingsScroll = sv;
         LinearLayout p = ui.column();
         p.setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(28));
         sv.addView(p);
         panel.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
 
+        lookCard(p);
+
         LinearLayout c = card(p, "TV");
         action(c, tv.tvName(), "Switch, add or remove a TV", null, () -> { closePanel(settingsPanel); showTvs(); });
-        action(c, "Instant inputs", "PC and PS5 through the TV's IP Remote", tv.hasIpControl() ? "Paired" : "Pair", this::pairIpControl);
+        action(c, "Instant inputs", "Inputs switch straight through the TV's IP Remote", tv.hasIpControl() ? "Paired" : "Pair", this::pairIpControl);
         action(c, "Bluetooth mouse", "Pairing the phone with the TV, once", null, () -> { closePanel(settingsPanel); showPairingHelp(); });
         action(c, "TV settings", "Opens them on the TV", null, () -> { tv.key("KEY_MENU"); closePanel(settingsPanel); });
 
@@ -1134,12 +1649,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 });
         action(c, "Quick Settings tile", "Opens the remote from the pull-down panel", "Add", this::addTile);
 
-        c = card(p, "Look");
-        pick(c, "Theme", null, new String[]{"Auto", "Light", "Dark"}, new int[]{0, 1, 2},
-                "light".equals(prefs.theme()) ? 1 : "dark".equals(prefs.theme()) ? 2 : 0,
-                v -> { prefs.theme(v == 1 ? "light" : v == 2 ? "dark" : "auto"); rebuildSoon(); });
 
         c = card(p, "Help");
+        action(c, "Replay tour", "The short tour of the remote", null, () -> { closePanel(settingsPanel); startTour(); });
         action(c, "Connection log", "What the TV answered, for testing", null, () -> {
             TextView t = ui.text(tv.logText().isEmpty() ? "Nothing yet." : tv.logText(), 11, ui.text2, false);
             t.setTypeface(Typeface.MONOSPACE);
@@ -1205,6 +1717,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private void toggle(LinearLayout c, String name, String sub, boolean on, Bool b) {
         LinearLayout r = settingRow(c, name, sub);
         Switch s = new Switch(this);
+        accentSwitch(s);
         s.setChecked(on);
         s.setOnCheckedChangeListener((v, ch) -> b.set(ch));
         r.addView(s);
@@ -1244,6 +1757,100 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     }
 
     private void rebuildSoon() { h.postDelayed(() -> { closePanel(settingsPanel); build(); }, 150); }
+
+    /** 0.23: rebuilds in the new look and opens Settings again where it was. */
+    private void rebuildLook() {
+        h.postDelayed(() -> {
+            int y = settingsScroll != null ? settingsScroll.getScrollY() : 0;
+            closePanel(settingsPanel);
+            moreSheet = null;
+            build();
+            showSettings();
+            if (settingsScroll != null) settingsScroll.post(() -> settingsScroll.scrollTo(0, y));
+        }, 120);
+    }
+
+    private ScrollView settingsScroll;
+
+    /** Switches in the accent colour. */
+    private void accentSwitch(Switch s) {
+        int[][] st = {{android.R.attr.state_checked}, {}};
+        s.setThumbTintList(new android.content.res.ColorStateList(st, new int[]{ui.accent, ui.dark ? 0xFFBDBDC2 : 0xFFFFFFFF}));
+        s.setTrackTintList(new android.content.res.ColorStateList(st, new int[]{Ui.alpha(ui.accent, 0x88), ui.dark ? 0xFF3A3A40 : 0xFFC7C7CC}));
+    }
+
+    /**
+     * 0.23, Look: Light, Dark or Black; black while Remote mode is on; following the phone; the accent colour (or the
+     * wallpaper's, Android 12+), with a small live preview.
+     */
+    private void lookCard(LinearLayout p) {
+        LinearLayout c = card(p, "Look");
+        String th = prefs.theme();
+        pick(c, "Theme", prefs.followPhone() ? "When the phone is dark (light when it's light)" : null,
+                new String[]{"Light", "Dark", "Black"}, new int[]{0, 1, 2},
+                "light".equals(th) ? 0 : "black".equals(th) ? 2 : 1,
+                v -> { prefs.theme(v == 0 ? "light" : v == 2 ? "black" : "dark"); rebuildLook(); });
+        toggle(c, "Black while Remote mode is on", "Pure black, for the phone held in the dark", prefs.blackInRemoteMode(),
+                on -> { prefs.set("blackInRemote", on); rebuildLook(); });
+        toggle(c, "Follow the phone", "Light or dark with the phone's own setting", prefs.followPhone(),
+                on -> { prefs.set("followPhone", on); rebuildLook(); });
+
+        settingRow(c, "Accent colour", "Home, switches and highlights");
+        LinearLayout dots = ui.row();
+        dots.setPadding(0, ui.dp(2), 0, ui.dp(12));
+        int chosen = prefs.accent();
+        for (int i = 0; i < Ui.ACCENTS.length; i++) dots.addView(accentDot(Ui.ACCENTS[i], Ui.ACCENT_NAMES[i], chosen == Ui.ACCENTS[i]),
+                ui.margins(sq(30), i == 0 ? 0 : 8, 0, 0, 0));
+        if (Build.VERSION.SDK_INT >= 31) {
+            TextView wp = ui.text("Match my wallpaper", 12, chosen == 0 ? Color.WHITE : ui.text2, true);
+            wp.setGravity(Gravity.CENTER);
+            wp.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+            wp.setBackground(ui.pressable(chosen == 0 ? Ui.wallpaperAccent(this) : ui.surface2, 15));
+            wp.setOnClickListener(v -> { prefs.accent(0); tick(); rebuildLook(); });
+            dots.addView(wp, ui.margins(new LinearLayout.LayoutParams(-2, ui.dp(30)), 10, 0, 0, 0));
+        }
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.addView(dots);
+        c.addView(hs);
+
+        // The preview: Home, a highlighted tile and a switch, as they look now.
+        LinearLayout prev = ui.row();
+        prev.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
+        prev.setBackground(ui.round(ui.bg, 14));
+        LinearLayout home = ui.row();
+        home.setGravity(Gravity.CENTER);
+        home.setBackground(ui.round(ui.accent, 14));
+        home.addView(ui.icon(Icons.HOME, Color.WHITE, false, 16));
+        TextView ht = ui.text("Home", 12, Color.WHITE, true);
+        ht.setPadding(ui.dp(6), 0, 0, 0);
+        home.addView(ht);
+        prev.addView(home, new LinearLayout.LayoutParams(0, ui.dp(40), 1));
+        TextView tile = ui.text("On the TV", 12, ui.text, true);
+        tile.setGravity(Gravity.CENTER);
+        tile.setBackground(ui.outlined(ui.accentSoft, 12, ui.accent));
+        prev.addView(tile, ui.margins(new LinearLayout.LayoutParams(0, ui.dp(40), 1), 8, 0, 8, 0));
+        Switch sw = new Switch(this);
+        accentSwitch(sw);
+        sw.setChecked(true);
+        sw.setClickable(false);
+        prev.addView(sw);
+        c.addView(prev, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, 12));
+    }
+
+    private View accentDot(int colour, String name, boolean on) {
+        FrameLayout f = new FrameLayout(this);
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        g.setColor(colour);
+        if (on) g.setStroke(ui.dp(3), ui.text);
+        f.setBackground(g);
+        if (on) f.addView(ui.icon(Icons.CHECK, Color.WHITE, false, 14), new FrameLayout.LayoutParams(ui.dp(14), ui.dp(14), Gravity.CENTER));
+        f.setClickable(true);
+        f.setContentDescription(name + (on ? ", chosen" : ""));
+        f.setOnClickListener(v -> { prefs.accent(colour); tick(); rebuildLook(); });
+        return f;
+    }
 
     private String version() {
         try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return ""; }
@@ -1312,9 +1919,12 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     }
 
     @Override public void onBackPressed() {
+        if (tourView != null) { endTour(); return; }
         if (keyboardPanel != null) { closePanel(keyboardPanel); return; }
+        if (moreSheet != null && settingsPanel == null && allAppsPanel == null) { closeMoreSheet(); return; }
         if (allAppsPanel != null) { closePanel(allAppsPanel); return; }
         if (settingsPanel != null) { closePanel(settingsPanel); return; }
+        if (onboardPanel != null) { onboardSkip.run(); return; }
         if (setupPanel != null && tv.paired()) { closePanel(setupPanel); return; }
         if (setupPanel != null && addingFrom != null) {   // adding a TV, given up: back to the one before
             String back = addingFrom, added = tv.slot();
@@ -1395,7 +2005,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             case CONNECTING: s = "Connecting…"; break;
             case WAITING_FOR_ALLOW: s = "Accept “Allow” on the TV"; break;
             case OFF: s = "TV off · tap power to turn it on"; break;
-            default: break;
+            default:
+                // 0.23: what's on the TV, where the remote knows.
+                if (tv.connected() && !nowOnTv.isEmpty()) s = "On the TV: " + nowOnTvName();
+                break;
         }
         if (at > System.currentTimeMillis()) s = (s.isEmpty() ? "" : s + " · ") + "Sleep in " + minutesLeft(at) + " min";
         tvSub.setText(s);
@@ -1410,6 +2023,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         p.setBackgroundColor(ui.bg);
         p.setPadding(ui.dp(22), ui.dp(30), ui.dp(22), ui.dp(22));
         p.setClickable(true);
+        if (prefs.fresh() && !prefs.onboarded()) p.addView(stepLabel(1));
         p.addView(ui.text("Find your TV", 26, ui.text, true));
         TextView status = ui.text("Looking for Samsung TVs on this Wi-Fi…", 14, ui.text2, false);
         status.setPadding(0, ui.dp(10), 0, ui.dp(14));
@@ -1461,6 +2075,392 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     private TextView setupStatus;
 
+    // MARK: - 0.23: first run (a fresh install): Allow, the top three, pinned apps, then the tour
+
+    private View powerButton;
+    private LinearLayout onboardPanel;
+    private Runnable onboardFill, onboardSkip;
+
+    /** Step 2: the TV asks "Allow?": a drawing of it, the Power On with Mobile tip, and "Waiting for the TV…". */
+    private void showAllowStep() {
+        if (setupPanel == null || setupPanel.getTag() != null) return;
+        LinearLayout p = (LinearLayout) setupPanel;
+        p.setTag("allow");
+        p.removeAllViews();
+        p.addView(stepLabel(2));
+        p.addView(ui.text("Choose Allow on your TV", 26, ui.text, true));
+        TextView sub = ui.text("Use the TV's own remote. The TV asks only this once.", 14, ui.text2, false);
+        sub.setPadding(0, ui.dp(10), 0, ui.dp(18));
+        p.addView(sub);
+        p.addView(new TvDrawing(this), new LinearLayout.LayoutParams(-1, ui.dp(190)));
+        LinearLayout wait = ui.row();
+        wait.setGravity(Gravity.CENTER);
+        android.widget.ProgressBar pb = new android.widget.ProgressBar(this);
+        pb.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ui.accent));
+        wait.addView(pb, sq(20));
+        TextView w = ui.text("Waiting for the TV…", 14, ui.text2, true);
+        w.setPadding(ui.dp(10), 0, 0, 0);
+        wait.addView(w);
+        setupStatus = w;
+        p.addView(wait, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 18, 0, 0));
+        LinearLayout tip = ui.row();
+        tip.setBackground(ui.round(ui.surface, 16));
+        tip.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
+        tip.setGravity(Gravity.TOP);
+        tip.addView(ui.icon(Icons.POWER, ui.accent, false, 18));
+        TextView tt = ui.text("Tip: to turn the TV on from the phone, switch on “Power On with Mobile” in the TV's settings "
+                + "(General, then Power and Energy Saving on 2023 TVs).", 13, ui.text2, false);
+        tt.setPadding(ui.dp(12), 0, 0, 0);
+        tt.setLineSpacing(0, 1.15f);
+        tip.addView(tt, new LinearLayout.LayoutParams(0, -2, 1));
+        p.addView(tip, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 22, 0, 0));
+        TextView again = ui.text("Use another TV or address", 14, ui.accent, true);
+        again.setPadding(0, ui.dp(18), 0, ui.dp(8));
+        again.setOnClickListener(v -> { tv.disconnect(); showSetup(); });
+        p.addView(again);
+    }
+
+    private TextView stepLabel(int n) {
+        TextView t = ui.text("STEP " + n + " OF 4", 12, ui.accent, true);
+        t.setLetterSpacing(0.08f);
+        t.setPadding(0, 0, 0, ui.dp(8));
+        return t;
+    }
+
+    /** A TV with its "Allow?" box and the Allow button picked, drawn in the theme's colours. */
+    private final class TvDrawing extends View {
+        private final android.graphics.Paint fill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        TvDrawing(Context c) { super(c); }
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            float w = getWidth(), hh = getHeight();
+            float tw = Math.min(w * 0.82f, ui.dp(300)), th = tw * 0.56f;
+            if (th > hh - ui.dp(22)) { th = hh - ui.dp(22); tw = th / 0.56f; }
+            float l = (w - tw) / 2, t = 0;
+            fill.setColor(ui.dark ? 0xFF2A2A30 : 0xFF2C2C30);
+            c.drawRoundRect(new android.graphics.RectF(l, t, l + tw, t + th), ui.dp(10), ui.dp(10), fill);
+            fill.setColor(ui.dark ? 0xFF0B0B0E : 0xFF15151A);
+            float b = ui.dp(6);
+            c.drawRoundRect(new android.graphics.RectF(l + b, t + b, l + tw - b, t + th - b), ui.dp(6), ui.dp(6), fill);
+            fill.setColor(ui.dark ? 0xFF2A2A30 : 0xFF2C2C30);
+            c.drawRect(w / 2 - ui.dp(3), t + th, w / 2 + ui.dp(3), t + th + ui.dp(12), fill);
+            c.drawRoundRect(new android.graphics.RectF(w / 2 - ui.dp(36), t + th + ui.dp(12), w / 2 + ui.dp(36), t + th + ui.dp(17)), ui.dp(3), ui.dp(3), fill);
+            // The dialog
+            float dw = tw * 0.62f, dh = th * 0.52f, dl = (w - dw) / 2, dt = t + (th - dh) / 2;
+            fill.setColor(0xFFF2F2F5);
+            c.drawRoundRect(new android.graphics.RectF(dl, dt, dl + dw, dt + dh), ui.dp(6), ui.dp(6), fill);
+            fill.setColor(0xFF1C1C1E);
+            fill.setTextSize(ui.dp(10));
+            fill.setTextAlign(android.graphics.Paint.Align.CENTER);
+            fill.setFakeBoldText(true);
+            c.drawText("Allow this device?", w / 2, dt + dh * 0.34f, fill);
+            float bw = dw * 0.36f, bh = dh * 0.28f, by = dt + dh * 0.56f;
+            fill.setColor(ui.accent);
+            c.drawRoundRect(new android.graphics.RectF(w / 2 - bw - ui.dp(4), by, w / 2 - ui.dp(4), by + bh), ui.dp(4), ui.dp(4), fill);
+            fill.setColor(0xFFDCDCE0);
+            c.drawRoundRect(new android.graphics.RectF(w / 2 + ui.dp(4), by, w / 2 + bw + ui.dp(4), by + bh), ui.dp(4), ui.dp(4), fill);
+            fill.setFakeBoldText(true);
+            fill.setColor(Color.WHITE);
+            float ty = by + bh / 2 + ui.dp(3.5f);
+            c.drawText("Allow", w / 2 - bw / 2 - ui.dp(4), ty, fill);
+            fill.setColor(0xFF5A5A60);
+            c.drawText("Deny", w / 2 + bw / 2 + ui.dp(4), ty, fill);
+        }
+    }
+
+    /** Step 3: up to three, numbered in the order picked, from the TV's inputs and apps: the top bar. */
+    private void showTopThree() {
+        tv.requestApps();
+        pickPanel(3, "Your top three", "Pick up to 3 for the bar at the top, in order. Inputs show the names the TV gives them.",
+                true, 3, picked -> {
+                    List<String> all = prefs.tiles();
+                    for (int i = 0; i < picked.size(); i++) all.set(i, picked.get(i));
+                    prefs.tiles(all);
+                    refreshTiles();
+                    showPinApps();
+                });
+    }
+
+    /** Step 4: up to six pinned apps for the Apps tab. */
+    private void showPinApps() {
+        pickPanel(4, "Pin your apps", "Up to 6, for the Apps tab. Hold any tile later to change it.", false, 6, picked -> {
+            List<String> all = prefs.tiles();
+            for (int i = 0; i < 6; i++) all.set(3 + i, i < picked.size() ? picked.get(i) : (picked.isEmpty() ? all.get(3 + i) : ""));
+            prefs.tiles(all);
+            finishOnboarding();
+        });
+    }
+
+    private void finishOnboarding() {
+        prefs.onboarded(true);
+        closePanel(onboardPanel);
+        refreshTiles();
+        h.postDelayed(this::startTour, 300);
+    }
+
+    interface Picked { void done(List<String> entries); }
+
+    /** A list to pick from (numbered in order), with Continue and Skip; the TV's apps fill in as they arrive. */
+    private void pickPanel(int step, String title, String sub, boolean inputs, int max, Picked done) {
+        closePanel(onboardPanel);
+        LinearLayout p = ui.column();
+        p.setBackgroundColor(ui.bg);
+        p.setPadding(ui.dp(22), ui.dp(30), ui.dp(22), ui.dp(18));
+        p.setClickable(true);
+        p.addView(stepLabel(step));
+        p.addView(ui.text(title, 26, ui.text, true));
+        TextView st = ui.text(sub, 14, ui.text2, false);
+        st.setPadding(0, ui.dp(10), 0, ui.dp(14));
+        st.setLineSpacing(0, 1.15f);
+        p.addView(st);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = ui.column();
+        sv.addView(list);
+        p.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        List<String> picked = new ArrayList<>();
+        TextView go = chip("Continue", true, v -> done.done(new ArrayList<>(picked)));
+        LinearLayout buttons = ui.row();
+        TextView skip = ui.text("Skip", 15, ui.text2, true);
+        skip.setPadding(ui.dp(8), 0, ui.dp(8), 0);
+        skip.setGravity(Gravity.CENTER_VERTICAL);
+        onboardSkip = () -> done.done(new ArrayList<>());
+        skip.setOnClickListener(v -> onboardSkip.run());
+        buttons.addView(skip, new LinearLayout.LayoutParams(-2, ui.dp(50)));
+        buttons.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        go.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(150), ui.dp(50)));
+        buttons.addView(go);
+        p.addView(buttons, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 12, 0, 0));
+
+        onboardFill = () -> {
+            list.removeAllViews();
+            List<String> entries = new ArrayList<>();
+            if (inputs) for (int i = 1; i <= 4; i++) entries.add(displayName("input:" + i + "|HDMI " + i).equals("HDMI " + i)
+                    ? "input:" + i + "|HDMI " + i : "input:" + i + "|" + displayName("input:" + i + "|HDMI " + i));
+            List<String[]> apps = new ArrayList<>();
+            for (Tv.App a : tv.apps()) if (!a.id.equals(Tv.FREE_MY_TV)) apps.add(new String[]{a.id, a.name});
+            Collections.sort(apps, (a, b) -> a[1].compareToIgnoreCase(b[1]));
+            for (String[] a : apps) entries.add(a[0] + "|" + a[1]);
+            if (!inputs) {   // the top three aren't offered again
+                List<String> top = prefs.tiles().subList(0, 3);
+                List<String> topIds = new ArrayList<>();
+                for (String t : top) topIds.add(idOf(t));
+                List<String> keep = new ArrayList<>();
+                for (String e : entries) if (!topIds.contains(idOf(e))) keep.add(e);
+                entries = keep;
+            }
+            for (String e : entries) list.addView(pickRow(e, picked, max, go));
+            if (apps.isEmpty()) {
+                TextView none = ui.text("Asking the TV for its apps…", 13, ui.text3, false);
+                none.setPadding(ui.dp(6), ui.dp(14), 0, 0);
+                list.addView(none);
+            }
+        };
+        onboardFill.run();
+        updateContinue(go, picked, max);
+        onboardPanel = p;
+        root.addView(p, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private View pickRow(String entry, List<String> picked, int max, TextView go) {
+        String id = idOf(entry);
+        LinearLayout row = ui.row();
+        row.setPadding(ui.dp(8), ui.dp(8), ui.dp(10), ui.dp(8));
+        FrameLayout ib = new FrameLayout(this);
+        ib.setBackground(ui.round(ui.surface2, 11));
+        ImageView img = new ImageView(this);
+        boolean input = id.startsWith("input:");
+        img.setImageDrawable(Icons.of(input ? Icons.MONITOR : Icons.APP, ui.text2, false));
+        ib.addView(img, new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
+        if (!input) loadIcon(id, bmp -> {
+            img.setImageDrawable(new BitmapDrawable(getResources(), bmp));
+            img.setLayoutParams(new FrameLayout.LayoutParams(ui.dp(40), ui.dp(40), Gravity.CENTER));
+            roundClip(img, 11);
+        });
+        row.addView(ib, sq(40));
+        LinearLayout names = ui.column();
+        names.setPadding(ui.dp(14), 0, 0, 0);
+        names.addView(ui.text(nameOf(entry), 16, ui.text, false));
+        if (input && !nameOf(entry).equals("HDMI " + id.substring(6))) {
+            TextView d = ui.text("HDMI " + id.substring(6), 12, ui.text3, false);
+            d.setPadding(0, ui.dp(2), 0, 0);
+            names.addView(d);
+        }
+        row.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView num = ui.text("", 13, Color.WHITE, true);
+        num.setGravity(Gravity.CENTER);
+        row.addView(num, sq(28));
+        Runnable paint = () -> {
+            int at = indexOfId(picked, id);
+            num.setText(at >= 0 ? String.valueOf(at + 1) : "");
+            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+            g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            if (at >= 0) g.setColor(ui.accent); else g.setStroke(ui.dp(1.5f), ui.text3);
+            num.setBackground(g);
+            row.setBackground(at >= 0 ? ui.outlined(ui.accentSoft, 14, ui.accent) : ui.pressable(ui.bg, 14));
+        };
+        paint.run();
+        row.setTag(paint);
+        row.setClickable(true);
+        row.setOnClickListener(v -> {
+            int at = indexOfId(picked, id);
+            if (at >= 0) picked.remove(at);
+            else if (picked.size() < max) picked.add(entry);
+            else { toast("Up to " + max + ": tap one to take it out first"); return; }
+            tick();
+            ViewGroup list = (ViewGroup) row.getParent();
+            for (int i = 0; i < list.getChildCount(); i++) {
+                Object r = list.getChildAt(i).getTag();
+                if (r instanceof Runnable) ((Runnable) r).run();
+            }
+            updateContinue(go, picked, max);
+        });
+        return row;
+    }
+
+    private static int indexOfId(List<String> l, String id) {
+        for (int i = 0; i < l.size(); i++) if (idOf(l.get(i)).equals(id)) return i;
+        return -1;
+    }
+
+    private void updateContinue(TextView go, List<String> picked, int max) {
+        go.setText(picked.isEmpty() ? "Continue" : "Continue (" + picked.size() + " of " + max + ")");
+    }
+
+    // MARK: - 0.23: the tour (six spotlights over the real screens; Skip any time, Replay tour in Settings)
+
+    private TourView tourView;
+    private int tourStep;
+
+    private static final String[][] TOUR = {
+        {"remote", "Touchpad and its styles", "Swipe to move, tap for OK. The icons at the top switch between Touchpad, Arrows, Mouse and Point."},
+        {"remote", "More buttons", "Tap here, or swipe up, for Source, Guide, channels, numbers and the colour keys."},
+        {"playing", "The skip bar", "Tap << or >> to skip. Drag the dot to skip further; the further you drag, the faster. It springs back when you let go."},
+        {"apps", "Apps", "Continue where you left off, your recent and pinned apps, and every app on the TV. Hold a tile to change it."},
+        {"", "Remote mode", "The phone's volume buttons and back gesture work the TV, and the screen stays on while you use it."},
+        {"", "Power and the sleep timer", "Tap to turn the TV on. Hold to turn it off; keep holding for the sleep timer."}
+    };
+
+    private void startTour() {
+        endTour();
+        closeMoreSheet();
+        tourView = new TourView(this);
+        root.addView(tourView, new FrameLayout.LayoutParams(-1, -1));
+        tourStep = 0;
+        showTourStep();
+    }
+
+    private void endTour() {
+        if (tourView == null) return;
+        root.removeView(tourView);
+        tourView = null;
+        showTab("remote");
+    }
+
+    private View tourTarget(int step) {
+        switch (step) {
+            case 0: return padHolder;
+            case 1: return moreButton;
+            case 2: return skipBox;
+            case 3: return appsPage;
+            case 4: return modeButton;
+            default: return powerButton;
+        }
+    }
+
+    private void showTourStep() {
+        if (tourView == null) return;
+        if (tourStep >= TOUR.length) { endTour(); return; }
+        String[] st = TOUR[tourStep];
+        if (!st[0].isEmpty()) showTab(st[0]);
+        tourView.setVisibility(View.INVISIBLE);
+        h.postDelayed(() -> {
+            if (tourView == null) return;
+            View t = tourTarget(tourStep);
+            int[] a = new int[2], r = new int[2];
+            root.getLocationInWindow(r);
+            android.graphics.RectF hole;
+            if (t != null && t.isShown()) {
+                t.getLocationInWindow(a);
+                float pad = ui.dp(6);
+                hole = new android.graphics.RectF(a[0] - r[0] - pad, a[1] - r[1] - pad, a[0] - r[0] + t.getWidth() + pad, a[1] - r[1] + t.getHeight() + pad);
+            } else {
+                hole = new android.graphics.RectF();
+            }
+            tourView.show(hole, st[1], st[2], tourStep + 1, TOUR.length);
+            tourView.setVisibility(View.VISIBLE);
+        }, 220);
+    }
+
+    /** The dimmed screen with a clear rounded window over what's explained, and a card with Skip and Next. */
+    private final class TourView extends FrameLayout {
+        private final android.graphics.Paint dim = new android.graphics.Paint(), clear = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                ring = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private android.graphics.RectF hole = new android.graphics.RectF();
+        private final LinearLayout card;
+        private final TextView title, text, count;
+        private final TextView next;
+
+        TourView(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setLayerType(LAYER_TYPE_HARDWARE, null);
+            setClickable(true);
+            dim.setColor(0xC0000000);
+            clear.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR));
+            ring.setStyle(android.graphics.Paint.Style.STROKE);
+            ring.setStrokeWidth(ui.dp(2));
+            ring.setColor(ui.accent);
+            card = ui.column();
+            card.setBackground(ui.round(ui.dark ? ui.surface : Color.WHITE, 20));
+            card.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(12));
+            card.setElevation(ui.dp(10));
+            count = ui.text("", 12, ui.accent, true);
+            card.addView(count);
+            title = ui.text("", 18, ui.text, true);
+            title.setPadding(0, ui.dp(6), 0, ui.dp(6));
+            card.addView(title);
+            text = ui.text("", 14, ui.text2, false);
+            text.setLineSpacing(0, 1.2f);
+            card.addView(text);
+            LinearLayout b = ui.row();
+            TextView skip = ui.text("Skip", 14, ui.text2, true);
+            skip.setPadding(0, ui.dp(10), ui.dp(16), ui.dp(4));
+            skip.setOnClickListener(v -> endTour());
+            b.addView(skip);
+            b.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1));
+            next = chip("Next", true, v -> { tick(); tourStep++; showTourStep(); });
+            next.setLayoutParams(new LinearLayout.LayoutParams(-2, ui.dp(40)));
+            b.addView(next);
+            card.addView(b, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 12, 0, 0));
+            addView(card, new FrameLayout.LayoutParams(-1, -2));
+        }
+
+        void show(android.graphics.RectF hole, String t, String s, int n, int of) {
+            this.hole = hole;
+            count.setText(n + " OF " + of);
+            title.setText(t);
+            text.setText(s);
+            next.setText(n == of ? "Done" : "Next");
+            // The card goes where there's more room: under the window or above it.
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) card.getLayoutParams();
+            int m = ui.dp(16);
+            lp.leftMargin = m; lp.rightMargin = m;
+            float below = getHeight() - hole.bottom, above = hole.top;
+            if (hole.isEmpty()) { lp.gravity = Gravity.CENTER_VERTICAL; lp.topMargin = 0; lp.bottomMargin = 0; }
+            else if (below >= ui.dp(200) || below >= above) { lp.gravity = Gravity.TOP; lp.topMargin = (int) Math.min(hole.bottom + ui.dp(12), getHeight() - ui.dp(210)); lp.bottomMargin = 0; }
+            else { lp.gravity = Gravity.BOTTOM; lp.bottomMargin = (int) Math.min(getHeight() - hole.top + ui.dp(12), getHeight() - ui.dp(210)); lp.topMargin = 0; }
+            card.setLayoutParams(lp);
+            invalidate();
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            c.drawRect(0, 0, getWidth(), getHeight(), dim);
+            if (!hole.isEmpty()) {
+                c.drawRoundRect(hole, ui.dp(22), ui.dp(22), clear);
+                c.drawRoundRect(hole, ui.dp(22), ui.dp(22), ring);
+            }
+        }
+    }
+
     private void pair(String host, TextView status) {
         for (String other : tv.slots()) {
             if (other.equals(tv.slot()) || !host.equals(tv.hostOf(other))) continue;
@@ -1486,7 +2486,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     @Override public void onState(Tv.State s, String detail) {
         updateSub();
         if (setupPanel != null && setupStatus != null) {
-            if (s == Tv.State.WAITING_FOR_ALLOW) setupStatus.setText("On the TV, choose “Allow” with its remote.");
+            if (s == Tv.State.WAITING_FOR_ALLOW) { setupStatus.setText("On the TV, choose “Allow” with its remote."); showAllowStep(); }
             else if (s == Tv.State.FAILED || s == Tv.State.OFF) setupStatus.setText(detail);
             else if (s == Tv.State.CONNECTED) {
                 closePanel(setupPanel);
@@ -1494,6 +2494,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 hid.setTv(tv.slot(), tv.tvName());
                 hid.reconnect();
                 tvName.setText(tv.tvName());
+                // 0.23: a fresh install goes on to its top three, its pinned apps and the tour.
+                if (prefs.fresh() && !prefs.onboarded()) showTopThree();
+                else
                 new AlertDialog.Builder(this)
                         .setTitle("Connected to " + tv.tvName())
                         .setMessage("To turn the TV on from the phone, switch on “Power On with Mobile” in the TV's settings (General, then Power and Energy Saving on 2023 TVs).")
@@ -1507,6 +2510,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 bannerBox.setVisibility(View.GONE);
                 tvName.setText(tv.tvName());
                 if (launchHomeWhenConnected) { launchHomeWhenConnected = false; h.postDelayed(() -> tv.launch(Tv.FREE_MY_TV, null), 2500); }
+                // 0.23: a first run left half way (the app closed during it) picks up at the top three.
+                if (prefs.fresh() && !prefs.onboarded() && onboardPanel == null && setupPanel == null) showTopThree();
                 checkNowOnTv(true);
                 h.post(readVolume);
                 break;
@@ -1522,7 +2527,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 break;
             case OFF:
                 bannerBox.setVisibility(View.GONE);
-                if (prefs.remoteMode()) { prefs.remoteMode(false); updateRemoteMode(); }
+                if (prefs.remoteMode()) { prefs.remoteMode(false); if (prefs.blackInRemoteMode()) h.post(this::build); else updateRemoteMode(); }
                 break;
             default:
                 break;
@@ -1552,10 +2557,12 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     @Override public void onApps(List<Tv.App> apps) {
         refreshTiles();
+        if (onboardPanel != null && onboardFill != null) onboardFill.run();
+        if (appsList != null) fillAppList(appsList, appsSearch.getText().toString(), -1);
         if (allAppsPanel != null) {
             ScrollView sv = (ScrollView) ((LinearLayout) allAppsPanel).getChildAt(2);
             EditText search = (EditText) ((LinearLayout) allAppsPanel).getChildAt(1);
-            fillAppList((LinearLayout) sv.getChildAt(0), search.getText().toString());
+            fillAppList((LinearLayout) sv.getChildAt(0), search.getText().toString(), pickingTile);
         }
     }
 
@@ -1563,7 +2570,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private void checkNowOnTv(boolean pickTab) {
         List<String[]> ids = new ArrayList<>();
         for (String[] p : Prefs.PLAYERS) ids.add(p);
-        for (String t : prefs.tiles()) if (!idOf(t).startsWith("input:")) ids.add(new String[]{idOf(t)});
+        for (String t : prefs.tiles()) if (!idOf(t).startsWith("input:") && !idOf(t).isEmpty()) ids.add(new String[]{idOf(t)});
         int[] left = {ids.size()};
         String[] found = {""};
         for (String[] alt : ids) {
@@ -1604,6 +2611,18 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     }
 
     private String tileIdFor(String id) { return id; }
+
+    /** The name of what's on the TV now: an app's, or an input's (the TV's own name for it where it has one). */
+    private String nowOnTvName() {
+        String id = nowOnTv;
+        if (Tv.FREE_MY_TV.equals(id)) return "Free My TV";
+        if (id.startsWith("input:")) {
+            for (String t : prefs.tiles()) if (idOf(t).equals(id)) return displayName(t);
+            return displayName(id + "|HDMI " + id.substring(6));
+        }
+        String n = nameFor(id);
+        return n != null ? n : id;
+    }
 
     private String nameFor(String id) {
         for (String t : prefs.tiles()) if (idOf(t).equals(id)) return nameOf(t);
@@ -2073,14 +3092,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     // MARK: - Views.Remote (the touchpad, arrows and skip strip)
 
-    @Override public void key(String k) { if (tv.connected()) tv.key(k); }
+    @Override public void key(String k) { if (tv.connected()) tv.key(k); else notSent(); }
     @Override public void press(String k) { if (tv.connected()) tv.press(k); }
     @Override public void release(String k) { if (tv.connected()) tv.release(k); }
     @Override public void mouse(int dx, int dy) { if (tv.connected()) tv.mouseMove(dx, dy); }
-    @Override public void click() { if (tv.connected()) tv.click(); }
+    @Override public void click() { if (tv.connected()) tv.click(); else notSent(); }
 
     @Override public void playPause() {
         tick();
+        if (!tv.connected()) { notSent(); return; }
         Actions.playPause(this);
         if (playIcon != null) playIcon.setImageDrawable(Icons.of(Actions.playing ? Icons.PAUSE : Icons.PLAY, ui.dark ? 0xFF111111 : Color.WHITE, true));
     }
@@ -2181,11 +3201,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         new AlertDialog.Builder(this).setTitle("Instant inputs (IP Remote)")
                 .setMessage("1. On the TV: Settings, All Settings, Connection, Network, Expert Settings, IP Remote: On.\n\n"
                         + "2. Tap Pair here, then choose Allow on the TV with its remote (within 30 seconds).\n\n"
-                        + "PC and PS5 then switch straight to their inputs. Pairing again from another app or device "
+                        + "Inputs then switch straight away. Pairing again from another app or device "
                         + "replaces this pairing.")
                 .setPositiveButton("Pair", (d, w) -> {
                     toast("Choose Allow on the TV");
-                    tv.pairIpControl(ok -> toast(ok ? "Paired: PC and PS5 now switch directly"
+                    tv.pairIpControl(ok -> toast(ok ? "Paired: inputs now switch directly"
                             : "Not paired. Is IP Remote on? Settings > Connection log says more."));
                 })
                 .setNegativeButton("Cancel", null).show();
