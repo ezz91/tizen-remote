@@ -306,6 +306,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         remotePage.setVisibility("remote".equals(id) ? View.VISIBLE : View.GONE);
         playingPage.setVisibility("playing".equals(id) ? View.VISIBLE : View.GONE);
         appsPage.setVisibility("apps".equals(id) ? View.VISIBLE : View.GONE);
+        if ("apps".equals(id) && appsDirty && tileGrid != null) refreshApps(prefs.tiles());
         for (LinearLayout cell : tabViews) {
             String[] t = (String[]) cell.getTag();
             boolean on = t[0].equals(id);
@@ -399,11 +400,13 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         il.setMargins(ui.dp(10), ui.dp(10), ui.dp(10), 0);
         padHolder.addView(invertButton, il);
         updateInvertButton();
-        moreButton = morePill();
-        FrameLayout.LayoutParams mpl = new FrameLayout.LayoutParams(-2, ui.dp(44), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        mpl.bottomMargin = ui.dp(14);
-        padHolder.addView(moreButton, mpl);
         p.addView(padHolder, new LinearLayout.LayoutParams(-1, 0, 1));
+        // 0.23-beta.2: the pill sits under the pad, centred, in the gap above the volume bar: nothing on the pad.
+        moreButton = morePill();
+        LinearLayout pillRow = ui.row();
+        pillRow.setGravity(Gravity.CENTER);
+        pillRow.addView(moreButton, new LinearLayout.LayoutParams(-2, ui.dp(36)));
+        p.addView(pillRow, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(36)), 0, 10, 0, 0));
         applyPadMode();
         return p;
     }
@@ -427,45 +430,59 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private View moreButton, moreSheet;
 
     /** A dark glassy capsule with a soft accent glow: a small accent circle with four dots, then "More buttons". */
+    private ImageView moreIcon;
+    private TextView moreLabel;
+
+    /**
+     * 0.23-beta.2: a compact capsule (36dp) under the pad: a small accent circle with four dots, then "More buttons".
+     * While the sheet is open it's the close control: a down chevron and "Close". Tap, or swipe up to open and down
+     * to close. No shadow, so nothing is drawn over the pad.
+     */
     private View morePill() {
         LinearLayout pill = ui.row();
         android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
-        g.setColor(ui.dark ? 0xE6202026 : 0xF2FFFFFF);
-        g.setCornerRadius(ui.dp(22));
+        g.setColor(ui.surface);
+        g.setCornerRadius(ui.dp(18));
         g.setStroke(ui.dp(1), Ui.alpha(ui.accent, 0x66));
         pill.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(ui.dark ? 0x33FFFFFF : 0x22000000), g, null));
-        pill.setPadding(ui.dp(6), 0, ui.dp(16), 0);
-        pill.setElevation(ui.dp(8));
-        if (Build.VERSION.SDK_INT >= 28) {
-            pill.setOutlineSpotShadowColor(ui.accent);
-            pill.setOutlineAmbientShadowColor(ui.accent);
-        }
+        pill.setPadding(ui.dp(5), 0, ui.dp(14), 0);
         FrameLayout dot = new FrameLayout(this);
-        dot.setBackground(ui.round(ui.accent, 16));
-        dot.addView(ui.icon(Icons.DOTS, Color.WHITE, true, 16), new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
-        pill.addView(dot, sq(32));
-        TextView t = ui.text("More buttons", 14, ui.text, true);
-        t.setPadding(ui.dp(10), 0, 0, 0);
-        pill.addView(t);
+        dot.setBackground(ui.round(ui.accent, 13));
+        moreIcon = new ImageView(this);
+        dot.addView(moreIcon, new FrameLayout.LayoutParams(ui.dp(14), ui.dp(14), Gravity.CENTER));
+        pill.addView(dot, sq(26));
+        moreLabel = ui.text("", 13, ui.text, true);
+        moreLabel.setPadding(ui.dp(8), 0, 0, 0);
+        pill.addView(moreLabel);
         pill.setClickable(true);
-        pill.setContentDescription("More buttons: Source, Guide, numbers, colours");
         float[] downY = {0};
-        boolean[] opened = {false};
+        boolean[] done = {false};
         pill.setOnTouchListener((v, e) -> {
             switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN: downY[0] = e.getRawY(); opened[0] = false; v.setPressed(true); return true;
-                case MotionEvent.ACTION_MOVE:
-                    if (!opened[0] && downY[0] - e.getRawY() > ui.dp(24)) { opened[0] = true; v.setPressed(false); showMoreSheet(); }
+                case MotionEvent.ACTION_DOWN: downY[0] = e.getRawY(); done[0] = false; v.setPressed(true); return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float d = e.getRawY() - downY[0];
+                    if (!done[0] && moreSheet == null && d < -ui.dp(20)) { done[0] = true; v.setPressed(false); showMoreSheet(); }
+                    else if (!done[0] && moreSheet != null && d > ui.dp(20)) { done[0] = true; v.setPressed(false); closeMoreSheet(); }
                     return true;
+                }
                 case MotionEvent.ACTION_UP:
                     v.setPressed(false);
-                    if (!opened[0]) showMoreSheet();
+                    if (!done[0]) { if (moreSheet == null) showMoreSheet(); else { tick(); closeMoreSheet(); } }
                     return true;
                 default: v.setPressed(false); return true;
             }
         });
+        updateMorePill(pill, false);
         return pill;
+    }
+
+    private void updateMorePill(View pill, boolean open) {
+        if (moreIcon == null) return;
+        moreIcon.setImageDrawable(Icons.of(open ? Icons.DOWN : Icons.DOTS, Color.WHITE, !open));
+        moreLabel.setText(open ? "Close" : "More buttons");
+        pill.setContentDescription(open ? "Close More buttons" : "More buttons: Source, Guide, numbers, colours");
     }
 
     /**
@@ -558,7 +575,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         LinearLayout seg = ui.row();
         seg.setBackground(ui.round(ui.surface2, 16));
         seg.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
-        String[][] sg = {{"Subtitles", Icons.SUBTITLES, "KEY_CAPTION"}, {"Stop", Icons.STOP, "KEY_STOP"}, {"Play", Icons.PLAY, "KEY_PLAY"}, {"Pause", Icons.PAUSE, "KEY_PAUSE"}};
+        String[][] sg = {{"Subtitles", Icons.SUBTITLES, "SUBTITLES"}, {"Stop", Icons.STOP, "KEY_STOP"}, {"Play", Icons.PLAY, "KEY_PLAY"}, {"Pause", Icons.PAUSE, "KEY_PAUSE"}};
         for (int i = 0; i < sg.length; i++) {
             LinearLayout b = ui.row();
             b.setGravity(Gravity.CENTER);
@@ -571,7 +588,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             b.setClickable(true);
             b.setContentDescription(sg[i][0]);
             String key = sg[i][2];
-            b.setOnClickListener(v -> { send(key); tick(); });
+            b.setOnClickListener(v -> { if ("SUBTITLES".equals(key)) trackButton(); else { send(key); tick(); } });
             seg.addView(b, new LinearLayout.LayoutParams(0, ui.dp(40), i == 0 ? 1.6f : 1));
         }
         c.addView(seg, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 14, 0, 0));
@@ -595,7 +612,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
         moreSheet = sheet;
         padHolder.addView(sheet, new FrameLayout.LayoutParams(-1, -1));
-        moreButton.setVisibility(View.GONE);
+        updateMorePill(moreButton, true);
         sheet.setTranslationY(ui.dp(400));
         sheet.animate().translationY(0).setDuration(220).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
     }
@@ -607,7 +624,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         s.animate().translationY(s.getHeight()).setDuration(180).withEndAction(() -> {
             if (s.getParent() != null) ((ViewGroup) s.getParent()).removeView(s);
         }).start();
-        if (moreButton != null) moreButton.setVisibility(View.VISIBLE);
+        if (moreButton != null) updateMorePill(moreButton, false);
     }
 
     /** A rounded-square key on the sheet: an icon over a small label, or a label alone (the numbers). */
@@ -622,7 +639,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         b.addView(t);
         b.setClickable(true);
         b.setContentDescription(label);
-        b.setOnClickListener(v -> { send(key); tick(); });
+        b.setOnClickListener(v -> { if ("KEY_MUTE".equals(key)) toggleMute(); else { send(key); tick(); } });
         return b;
     }
 
@@ -713,18 +730,29 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         LinearLayout r = ui.row();
         r.setBackground(ui.round(ui.surface, 20));
         r.setPadding(ui.dp(6), 0, ui.dp(6), 0);
-        // 0.23: the speaker mutes (and unmutes); − and + step the volume.
-        FrameLayout mute = circleFlat(Icons.VOL_UP);
-        mute.setContentDescription("Mute");
-        mute.setOnClickListener(v -> { if (!tv.connected()) { notSent(); return; } tv.key("KEY_MUTE"); tick(); toast("Mute"); });
-        r.addView(mute, sq(44));
+        // 0.23-beta.2: mute is its own round button, set apart from − by a gap and a thin line. Its icon shows the
+        // state: the speaker with waves while there's sound, with a cross (red) while muted.
+        muteButton = new FrameLayout(this);
+        muteIcon = new ImageView(this);
+        muteButton.addView(muteIcon, new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
+        muteButton.setClickable(true);
+        muteButton.setOnClickListener(v -> toggleMute());
+        r.addView(muteButton, ui.margins(sq(40), 2, 0, 0, 0));
+        updateMuteIcon();
+        View divider = new View(this);
+        divider.setBackgroundColor(ui.line);
+        r.addView(divider, ui.margins(new LinearLayout.LayoutParams(ui.dp(1), ui.dp(26)), 10, 0, 6, 0));
         FrameLayout down = circleFlat(Icons.MINUS);
-        down.setContentDescription("Volume down; hold to mute");
+        down.setContentDescription("Volume down");
         down.setOnClickListener(v -> { if (!tv.connected()) { notSent(); return; } stepVolume(-1); tick(); });
-        down.setOnLongClickListener(v -> { tv.key("KEY_MUTE"); tick(); toast("Mute"); return true; });
         r.addView(down, sq(44));
         FrameLayout mid = new FrameLayout(this);
-        volumeBar = new Views.VolumeBar(this, ui, level -> { tv.setVolume(level); volumeNumber.setText(String.valueOf(level)); });
+        volumeBar = new Views.VolumeBar(this, ui, level -> {
+            tv.setVolume(level);
+            volumeNumber.setText(String.valueOf(level));
+            h.removeCallbacks(readVolume);
+            h.postDelayed(readVolume, 900);   // the TV may unmute itself on a change: asked again
+        });
         mid.addView(volumeBar, new FrameLayout.LayoutParams(-1, -1));
         volumeLabel = ui.text("VOLUME", 12, ui.text3, true);
         mid.addView(volumeLabel, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
@@ -771,12 +799,38 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         h.postDelayed(readVolume, 900);
     }
 
-    private final Runnable readVolume = () -> tv.volume(v -> {
-        volumeBar.level = v;
-        volumeBar.invalidate();
-        volumeLabel.setVisibility(v < 0 ? View.VISIBLE : View.GONE);
-        volumeNumber.setText(v < 0 ? "" : String.valueOf(v));
-    });
+    private final Runnable readVolume = () -> {
+        tv.volume(v -> {
+            volumeBar.level = v;
+            volumeBar.invalidate();
+            volumeLabel.setVisibility(v < 0 ? View.VISIBLE : View.GONE);
+            volumeNumber.setText(v < 0 ? "" : String.valueOf(v));
+        });
+        // 0.23-beta.2: and whether the sound is off (UPnP GetMute); when the TV doesn't say, the phone's own count stays.
+        tv.mute(m -> { if (m != null) updateMuteIcon(); });
+    };
+
+    private FrameLayout muteButton;
+    private ImageView muteIcon;
+
+    /** Mute, or unmute: the TV's Mute key, and the icon flips at once (the TV's answer corrects it a moment later). */
+    private void toggleMute() {
+        if (!tv.connected()) { notSent(); return; }
+        tv.key("KEY_MUTE");
+        tick();
+        Tv.muted = !Tv.muted;
+        updateMuteIcon();
+        h.removeCallbacks(readVolume);
+        h.postDelayed(readVolume, 900);
+    }
+
+    private void updateMuteIcon() {
+        if (muteButton == null) return;
+        boolean m = Tv.muted;
+        muteIcon.setImageDrawable(Icons.of(m ? Icons.MUTE : Icons.VOL_UP, m ? ui.danger : ui.text, false));
+        muteButton.setBackground(ui.pressable(m ? Ui.mix(ui.danger, ui.surface, 0.18f) : ui.surface2, 20));
+        muteButton.setContentDescription(m ? "Muted: tap to unmute" : "Mute");
+    }
 
     // MARK: - Playing screen
 
@@ -786,7 +840,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         // 0.23: the big pause in the middle, Subtitles and Audio either side.
         LinearLayout big = ui.row();
         big.setGravity(Gravity.CENTER);
-        big.addView(roundKey(Icons.SUBTITLES, "Subtitles", "KEY_CAPTION"), sq(64));
+        subsButton = roundAction(Icons.SUBTITLES, "Subtitles", this::trackButton);
+        big.addView(subsButton, sq(64));
         FrameLayout play = new FrameLayout(this);
         play.setBackground(ui.pressable(ui.dark ? 0xFFF5F5F7 : 0xFF1C1C1E, 58));
         playIcon = ui.icon(Icons.PAUSE, ui.dark ? 0xFF111111 : Color.WHITE, true, 42);
@@ -795,11 +850,13 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         play.setContentDescription("Pause or play");
         play.setOnClickListener(v -> playPause());
         big.addView(play, ui.margins(sq(116), 26, 0, 26, 0));
-        big.addView(roundKey(Icons.AUDIO, "Audio", "KEY_MTS"), sq(64));
+        audioButton = roundAction(Icons.AUDIO, "Audio", this::trackButton);
+        big.addView(audioButton, sq(64));
         p.addView(big, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 18, 0, 0));
         LinearLayout labels = ui.row();
         labels.setGravity(Gravity.CENTER);
         TextView ls = ui.text("Subtitles", 11, ui.text3, true), la = ui.text("Audio", 11, ui.text3, true);
+        subsLabel = ls; audioLabel = la;
         ls.setGravity(Gravity.CENTER); la.setGravity(Gravity.CENTER);
         labels.addView(ls, new LinearLayout.LayoutParams(ui.dp(64), -2));
         labels.addView(new View(this), new LinearLayout.LayoutParams(ui.dp(116 + 52), 1));
@@ -822,29 +879,99 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         skipBox = box;
         p.addView(box, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 22, 0, 0));
 
+        // 0.23-beta.2: Show | Hide, compact: Show opens the player's controls (the same key as before) and reads
+        // Hide for 5 s, as most players hide them by themselves. The remote can't see whether they're showing, and no
+        // key hides them everywhere without leaving the player (Back can leave it), so Hide only sets the word back.
         LinearLayout opts = ui.row();
-        LinearLayout controls = ui.button(Icons.CONTROLS, "Show controls", ui.surface, ui.text);
-        controls.setOnClickListener(v -> { send("KEY_UP"); tick(); });
-        opts.addView(controls, Ui.weight(1, ui.dp(66)));
-        LinearLayout ok = ui.button(Icons.SKIP, "OK / Skip intro", ui.surface, ui.text);
+        showButton = ui.row();
+        showButton.setGravity(Gravity.CENTER);
+        showButton.setBackground(ui.pressable(ui.surface, 20));
+        showIcon = new ImageView(this);
+        showButton.addView(showIcon, sq(20));
+        showLabel = ui.text("", 14, ui.text, true);
+        showLabel.setPadding(ui.dp(8), 0, 0, 0);
+        showButton.addView(showLabel);
+        showButton.setClickable(true);
+        showButton.setOnClickListener(v -> {
+            tick();
+            if (controlsShown) { setControlsShown(false); return; }
+            if (!tv.connected()) { notSent(); return; }
+            tv.key("KEY_UP");
+            setControlsShown(true);
+        });
+        setControlsShown(false);
+        opts.addView(showButton, Ui.weight(0.8f, ui.dp(56)));
+        LinearLayout ok = ui.row();
+        ok.setGravity(Gravity.CENTER);
+        ok.setBackground(ui.pressable(ui.surface, 20));
+        ok.addView(ui.icon(Icons.SKIP, ui.text, false, 20));
+        TextView okl = ui.text("OK / Skip intro", 14, ui.text, true);
+        okl.setPadding(ui.dp(8), 0, 0, 0);
+        ok.addView(okl);
+        ok.setClickable(true);
+        ok.setContentDescription("OK or skip intro");
         ok.setOnClickListener(v -> { send("KEY_ENTER"); tick(); });
-        opts.addView(ok, ui.margins(Ui.weight(1, ui.dp(66)), 10, 0, 0, 0));
-        p.addView(opts, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(66)), 0, 14, 0, 0));
+        opts.addView(ok, ui.margins(Ui.weight(1.2f, ui.dp(56)), 10, 0, 0, 0));
+        p.addView(opts, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(56)), 0, 14, 0, 0));
+        updatePlayingButtons();
         return p;
     }
 
-    private View skipBox;
+    private LinearLayout showButton;
+    private ImageView showIcon;
+    private TextView showLabel, subsLabel, audioLabel;
+    private View subsButton, audioButton;
+    private boolean controlsShown;
+    private final Runnable controlsHidden = () -> setControlsShown(false);
 
-    /** A round button that sends one key (Subtitles, Audio). */
-    private View roundKey(String svg, String label, String key) {
+    private void setControlsShown(boolean on) {
+        controlsShown = on;
+        h.removeCallbacks(controlsHidden);
+        if (on) h.postDelayed(controlsHidden, 5000);
+        if (showLabel == null) return;
+        showLabel.setText(on ? "Hide" : "Show");
+        showIcon.setImageDrawable(Icons.of(on ? Icons.DOWN : Icons.CONTROLS, ui.text, false));
+        showButton.setContentDescription(on ? "Hide: the player's controls go away by themselves" : "Show the player's controls");
+    }
+
+    /**
+     * 0.23-beta.2: Subtitles and Audio. KEY_CAPTION opens the TV's own caption settings on Tizen, so it's never sent.
+     * No app here takes a key for its subtitle or audio menu (Nuvio has those menus but only on screen), so both open
+     * the player's controls (the Show key) to pick the track there.
+     */
+    private void trackButton() {
+        tick();
+        if (!tv.connected()) { notSent(); return; }
+        tv.key("KEY_UP");
+        setControlsShown(true);
+        long now = SystemClockNow();
+        if (now - trackHintAt > 60_000) { trackHintAt = now; toast("Pick it in the player's controls on the TV"); }
+    }
+
+    private long trackHintAt;
+
+    /** On an HDMI input there's no player to ask: Subtitles and Audio grey out (the pause button stays). */
+    private void updatePlayingButtons() {
+        if (subsButton == null) return;
+        boolean input = nowOnTv.startsWith("input:");
+        for (View v : new View[]{subsButton, audioButton, subsLabel, audioLabel}) {
+            v.setAlpha(input ? 0.3f : 1f);
+            v.setEnabled(!input);
+        }
+    }
+
+    /** A round button that runs something (Subtitles, Audio). */
+    private View roundAction(String svg, String label, Runnable run) {
         FrameLayout f = new FrameLayout(this);
         f.setBackground(ui.pressable(ui.surface, 32));
         f.addView(ui.icon(svg, ui.text, false, 24), new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
         f.setClickable(true);
         f.setContentDescription(label);
-        f.setOnClickListener(v -> { send(key); tick(); });
+        f.setOnClickListener(v -> run.run());
         return f;
     }
+
+    private View skipBox;
 
     /** 0.23: round, no numbers: a tap skips once, holding repeats. */
     private View skipButton(String svg, String label, String key) {
@@ -949,6 +1076,17 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             View q = tileView(tiles.get(i), i, true);
             quickRow.addView(q, ui.margins(new LinearLayout.LayoutParams(0, -1, 1), i == 0 ? 0 : 8, 0, 0, 0));
         }
+        updateSub();
+        updatePlayingButtons();
+        // 0.23-beta.2: the Apps tab is built only while it shows (or when it's next opened), never behind the pad.
+        if (!"apps".equals(tab)) { appsDirty = true; return; }
+        refreshApps(tiles);
+    }
+
+    private boolean appsDirty = true;
+
+    private void refreshApps(List<String> tiles) {
+        appsDirty = false;
         // Pinned: slots 3 to 8, leaving out what the top bar has, and one "Pin an app" where a slot is free.
         tileGrid.removeAllViews();
         List<String> top = new ArrayList<>();
@@ -987,9 +1125,13 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             n++;
         }
         recentLine.setVisibility(n == 0 ? View.GONE : View.VISIBLE);
-        if (appsList != null && appsList.getChildCount() == 0) fillAppList(appsList, appsSearch.getText().toString(), -1);
-        updateSub();
+        if (appsList != null && (appsList.getChildCount() == 0 || appsListDirty)) {
+            appsListDirty = false;
+            fillAppList(appsList, appsSearch.getText().toString(), -1);
+        }
     }
+
+    private boolean appsListDirty;
 
     /** The Continue card: uniform and dark, its soft glow tinted with the app icon's own colour. */
     private View continueCard(String entry) {
@@ -1022,7 +1164,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             img.setImageDrawable(new BitmapDrawable(getResources(), bmp));
             img.setLayoutParams(new FrameLayout.LayoutParams(ui.dp(56), ui.dp(56), Gravity.CENTER));
             roundClip(img, 14);
-            int tint = averageColour(bmp);
+            Integer cached = tints.get(id);
+            int tint = cached != null ? cached : averageColour(bmp);
+            tints.put(id, tint);
             android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
             g.setGradientType(android.graphics.drawable.GradientDrawable.RADIAL_GRADIENT);
             g.setGradientRadius(ui.dp(220));
@@ -1106,6 +1250,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             @Override public void getOutline(View x, android.graphics.Outline o) { o.setRoundRect(0, 0, x.getWidth(), x.getHeight(), ui.dp(r)); }
         });
     }
+
+    private final java.util.HashMap<String, Integer> tints = new java.util.HashMap<>();
 
     /** The icon's average colour, brightened a little so the glow shows on a dark card. */
     private static int averageColour(Bitmap b) {
@@ -2556,9 +2702,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     }
 
     @Override public void onApps(List<Tv.App> apps) {
+        appsListDirty = true;   // the A to Z list: rebuilt now if Apps shows, else when it next does
         refreshTiles();
         if (onboardPanel != null && onboardFill != null) onboardFill.run();
-        if (appsList != null) fillAppList(appsList, appsSearch.getText().toString(), -1);
         if (allAppsPanel != null) {
             ScrollView sv = (ScrollView) ((LinearLayout) allAppsPanel).getChildAt(2);
             EditText search = (EditText) ((LinearLayout) allAppsPanel).getChildAt(1);
@@ -3018,6 +3164,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private void moveCursor(int dx, int dy) {
         lastUse = SystemClockNow();
         hid.move(dx, dy);
+        countMove(dx, dy);
         curX = Math.max(0, Math.min(SCREEN_W - 1, curX + dx));
         curY = Math.max(0, Math.min(SCREEN_H - 1, curY + dy));
         // 1.14: a long run one way (nearly the whole screen without turning back) means the cursor is at
@@ -3063,6 +3210,24 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             return left ? 3 : 4;
         }
         return top ? 1 : bottom ? 2 : left ? 3 : right ? 4 : 0;
+    }
+
+    // 0.23-beta.2: for testing the pointer's speed: what the phone sent, in the Connection log, every 2 s of moving.
+    private long moveLogAt;
+    private long lastMoveLogged;
+    private int moveCalls, moveCounts;
+
+    private void countMove(int dx, int dy) {
+        long now = SystemClockNow();
+        if (moveLogAt == 0 || now - lastMoveLogged > 600) { moveLogAt = now; moveCalls = 0; moveCounts = 0; }   // a new movement
+        lastMoveLogged = now;
+        moveCalls++;
+        moveCounts += Math.abs(dx) + Math.abs(dy);
+        if (now - moveLogAt >= 2000) {
+            tv.log("pointer: " + moveCalls + " moves, " + moveCounts + " counts sent in " + (now - moveLogAt) / 100 / 10f + " s ("
+                    + prefs.padMode() + ", speed " + (Prefs.pointer(prefs.padMode()) && "point".equals(prefs.padMode()) ? prefs.pointSpeed() : prefs.mouseSpeed()) + ")");
+            moveLogAt = 0; moveCalls = 0; moveCounts = 0;
+        }
     }
 
     private boolean atEdge(int dir) { return edgeZone() == dir; }

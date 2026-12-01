@@ -49,7 +49,7 @@ public class Controls extends BroadcastReceiver {
             case "volup": Actions.volume(c, 1); break;
             case "voldown": Actions.volume(c, -1); break;
             case "play": Actions.playPause(c); break;
-            case "mute": tv.key("KEY_MUTE"); break;
+            case "mute": tv.key("KEY_MUTE"); Tv.muted = !Tv.muted; show(c); break;
             case "home": Actions.home(c); break;
             case "back": tv.key("KEY_RETURN"); break;
             default: break;
@@ -123,7 +123,8 @@ public class Controls extends BroadcastReceiver {
     static void controls(Context c, RemoteViews v, int color, int playColor, boolean back, boolean home) {
         control(c, v, R.id.voldown, R.id.voldowni, "voldown", Icons.VOL_DOWN, color, false, "Volume down");
         control(c, v, R.id.volup, R.id.volupi, "volup", Icons.VOL_UP, color, false, "Volume up");
-        control(c, v, R.id.mute, R.id.mutei, "mute", Icons.MUTE, color, false, "Mute");
+        // 0.23-beta.2: red while the TV's sound is off (as far as the phone knows).
+        control(c, v, R.id.mute, R.id.mutei, "mute", Icons.MUTE, Tv.muted ? 0xFFFF453A : color, false, Tv.muted ? "Unmute" : "Mute");
         control(c, v, R.id.play, R.id.playi, "play", Icons.PLAY, playColor, true, "Play or pause");
         if (home) control(c, v, R.id.home, R.id.homei, "home", Icons.HOME, color, false, "Home");
         if (back) control(c, v, R.id.back, R.id.backi, "back", Icons.BACK, color, false, "Back");

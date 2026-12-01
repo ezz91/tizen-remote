@@ -1276,6 +1276,31 @@ final class Tv {
         });
     }
 
+    /**
+     * 0.23-beta.2: whether the TV's sound is off, as far as the phone knows: flipped on each Mute press, and read from the
+     * TV (GetMute) with the volume. Shared with the lock-screen controls.
+     */
+    static volatile boolean muted;
+
+    /** The TV's mute (UPnP GetMute): done(true or false), or done(null) when the TV doesn't say. */
+    void mute(Callback<Boolean> cb) {
+        String h = host();
+        side.execute(() -> {
+            Boolean m = null;
+            String r = soap(h, "GetMute", "<InstanceID>0</InstanceID><Channel>Master</Channel>");
+            if (r != null) {
+                int a = r.indexOf("<CurrentMute>"), b = r.indexOf("</CurrentMute>");
+                if (a >= 0 && b > a) {
+                    String s = r.substring(a + 13, b).trim();
+                    m = "1".equals(s) || "true".equalsIgnoreCase(s);
+                }
+            }
+            Boolean out = m;
+            if (out != null) muted = out;
+            main.post(() -> cb.done(out));
+        });
+    }
+
     // Volume changes go one at a time, newest first: a quick slide or quick presses only send the level wanted now,
     // and never arrive out of order.
     private final ExecutorService volumeLane = counted(Executors.newSingleThreadExecutor());

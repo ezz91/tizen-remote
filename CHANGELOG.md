@@ -1,5 +1,28 @@
 # Tizen Remote: changes
 
+## 0.23-beta.2 (1 December 2026)
+
+Fixes from the first test of 0.23-beta.1. Untested on the TV.
+
+- Pointer speed: the code from finger (or phone) to the mouse reports is the same as 0.22's, and no speed setting
+  changed. What 0.23 added around it: the More buttons pill sat on the pad with a coloured shadow (redrawn with the pad
+  on every move), and the Apps tab (Continue card, Recent, pinned, the A to Z list) was rebuilt behind the pad each
+  time the remote checked what's on the TV. The pill is now off the pad with no shadow, and the Apps tab is built only
+  while it shows. The Connection log now says, every 2 s of moving, how many moves and counts the phone sent
+  ("pointer: …"), so the next test shows whether the phone or the TV is the slow part.
+- More buttons: a compact pill (36dp) under the pad, centred above the volume bar; nothing covers the pad. While the
+  sheet is open it reads "Close" with a down arrow and closes it; swipe down and Back still do.
+- Volume bar: mute is its own round button, with a gap and a thin line before −. Its icon shows the state: speaker
+  with waves when the sound is on, with a cross (red) when muted. Flipped on each Mute press (here, in More buttons and
+  on the lock screen) and read from the TV with the volume (UPnP GetMute); a volume change asks the TV again, so an
+  unmute by the TV shows. The lock-screen Mute turns red while muted.
+- Playing: "Show controls" is a compact Show | Hide button. Show sends the same key as before and reads Hide for 5 s
+  (most players hide their controls by themselves); Hide only sets the word back, since the remote can't see the
+  controls and Back could leave the player.
+- Subtitles and Audio never send the TV's caption key (it opened the TV's Caption settings). No app here takes a key
+  for its subtitle or audio menu (Nuvio has the menus, on screen only), so both open the player's controls to pick the
+  track there. On an HDMI input both are greyed out. More buttons' Subtitles does the same.
+
 ## 0.23-beta.1 (1 December 2026)
 
 The redesign. Untested on the TV.
