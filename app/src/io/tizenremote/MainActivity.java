@@ -114,6 +114,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         sensors = (SensorManager) getSystemService(SENSOR_SERVICE);
         // 0.23: decided once. An install with no saved TV is fresh (first-run setup and tour, no owner-specific
         // defaults); one that already had a TV keeps its tiles and settings and skips all of it.
+        prefs.cleanRecentOnce();   // 0.23-beta.7
         if (prefs.install().isEmpty()) {
             boolean fresh = tv.host().isEmpty() && tv.slots().size() <= 1;
             prefs.install(fresh ? "fresh" : "existing");
@@ -125,6 +126,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** Builds (or rebuilds, after a theme change) the whole screen. */
     private void build() {
         moreSheet = null;   // 0.23: the sheet belongs to the old pad
+        searching = false;
+        keyboardSeen = false;
         miniPads.clear();
         sheetMini = null;
         ui = new Ui(this, prefs);
@@ -184,7 +187,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         // 0.23: one bottom bar for all three tabs: the volume, then Keyboard | Home | Back.
         volumeRowView = volumeRow();
         main.addView(volumeRowView, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(46)), 0, 10, 0, 0));
-        main.addView(bottomBar(), ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(48)), 0, 8, 0, 0));
+        bottomBarView = bottomBar();
+        main.addView(bottomBarView, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(48)), 0, 8, 0, 0));
+        watchKeyboard();
 
         setContentView(root);
         showTab(prefs.tab());
@@ -310,6 +315,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         playingPage.setVisibility("playing".equals(id) ? View.VISIBLE : View.GONE);
         appsPage.setVisibility("apps".equals(id) ? View.VISIBLE : View.GONE);
         if ("apps".equals(id) && appsDirty && tileGrid != null) refreshApps(prefs.tiles());
+        if (!"apps".equals(id) && searching && appsSearch != null) { appsSearch.clearFocus(); setSearching(false); }
         for (LinearLayout cell : tabViews) {
             String[] t = (String[]) cell.getTag();
             boolean on = t[0].equals(id);
@@ -366,21 +372,27 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         FrameLayout.LayoutParams ml = (FrameLayout.LayoutParams) padModes.getLayoutParams();
         ml.gravity = Gravity.TOP | (prefs.leftHanded() ? Gravity.START : Gravity.END);
         ml.setMargins(ui.dp(10), ui.dp(10), ui.dp(10), 0);
-        // Inverted scrolling (for those used to it), at the other top corner; shown in Mouse and Point modes.
-        invertButton = ui.text("\u21C5  Invert", 12, ui.text2, true);
-        invertButton.setGravity(Gravity.CENTER);
-        invertButton.setPadding(ui.dp(10), 0, ui.dp(10), 0);
-        invertButton.setContentDescription("Invert scrolling");
-        invertButton.setOnClickListener(v -> {
+        // 0.23-beta.7: at the other top corner, two small icon toggles: Invert scrolling (Mouse and Point modes) and
+        // Left-handed (the scroll strip and the style icons move to the left; the whole screen follows).
+        padToggles = ui.row();
+        padToggles.setBackground(ui.round(ui.dark ? 0xFF2A2A30 : 0xFFE9E9EE, 12));
+        padToggles.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
+        invertToggle = padToggle(Icons.INVERT, "Invert scrolling", () -> {
             prefs.set("invertScroll", !prefs.invertScroll());
             updateInvertButton();
-            tick();
             toast(prefs.invertScroll() ? "Scrolling inverted" : "Scrolling follows your fingers");
         });
-        FrameLayout.LayoutParams il = new FrameLayout.LayoutParams(-2, ui.dp(36),
+        handToggle = padToggle(Icons.HAND, "Left-handed", () -> {
+            prefs.set("leftHanded", !prefs.leftHanded());
+            toast(prefs.leftHanded() ? "Left-handed" : "Right-handed");
+            h.post(this::build);
+        });
+        padToggles.addView(invertToggle, new LinearLayout.LayoutParams(ui.dp(36), ui.dp(30)));
+        padToggles.addView(handToggle, new LinearLayout.LayoutParams(ui.dp(36), ui.dp(30)));
+        FrameLayout.LayoutParams il = new FrameLayout.LayoutParams(-2, -2,
                 Gravity.TOP | (prefs.leftHanded() ? Gravity.END : Gravity.START));
         il.setMargins(ui.dp(10), ui.dp(10), ui.dp(10), 0);
-        padHolder.addView(invertButton, il);
+        padHolder.addView(padToggles, il);
         updateInvertButton();
         p.addView(padHolder, new LinearLayout.LayoutParams(-1, 0, 1));
         // 0.23-beta.2: the pill sits under the pad, centred, in the gap above the volume bar: nothing on the pad.
@@ -691,7 +703,6 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         return home;
     }
 
-    private TextView invertButton;
 
     /** The four pad styles as a small segmented switch (the pad's, and each mini touchpad's); a pick applies everywhere. */
     private LinearLayout styleSwitch(int heightDp) {
@@ -719,6 +730,62 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             sw.addView(b, new LinearLayout.LayoutParams(ui.dp(36), ui.dp(heightDp)));
         }
         return sw;
+    }
+
+    /**
+     * 0.23-beta.7: the mini pad's switch: Touchpad and Pointer (the Bluetooth mouse). Pointer again turns the gyro
+     * on or off (Point or Mouse, the same setting as the big pad's), with a small green dot while it's on.
+     */
+    private LinearLayout miniSwitch() {
+        LinearLayout sw = ui.row();
+        sw.setBackground(ui.round(ui.dark ? 0xFF2A2A30 : 0xFFE9E9EE, 12));
+        sw.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
+        String[][] modes = {{"touchpad", Icons.TOUCHPAD, "Touchpad"}, {"pointer", Icons.MOUSE, "Pointer: the Bluetooth mouse; tap again for the gyro"}};
+        for (String[] m : modes) {
+            FrameLayout b = new FrameLayout(this);
+            b.addView(ui.icon(m[1], ui.text2, false, 16), new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
+            if ("pointer".equals(m[0])) {
+                View dot = new View(this);
+                dot.setBackground(ui.round(0xFF22C55E, 4));
+                FrameLayout.LayoutParams dl = new FrameLayout.LayoutParams(ui.dp(7), ui.dp(7), Gravity.TOP | Gravity.END);
+                dl.setMargins(0, ui.dp(5), ui.dp(5), 0);
+                b.addView(dot, dl);
+            }
+            b.setTag(m[0]);
+            b.setContentDescription(m[2]);
+            b.setOnClickListener(v -> {
+                String now = prefs.padMode();
+                if ("touchpad".equals(m[0])) {
+                    prefs.padMode("touchpad");
+                } else if (Prefs.pointer(now)) {   // Pointer again: the gyro on or off
+                    boolean gyroOn = !"point".equals(now);
+                    if (gyroOn && (sensors == null || sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE) == null)) {
+                        toast("This phone has no gyroscope, so it can't point");
+                        return;
+                    }
+                    prefs.padMode(gyroOn ? "point" : "mouse");
+                    toast(gyroOn ? "Gyro on" : "Gyro off");
+                } else {
+                    prefs.padMode(prefs.pointerKind());
+                    if (!btPermitted()) askBluetooth();
+                }
+                manualFor = autoApp;
+                applyPadMode();
+                tick();
+            });
+            sw.addView(b, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(34)));
+        }
+        return sw;
+    }
+
+    private void paintMiniSwitch(LinearLayout sw, String mode) {
+        for (int i = 0; i < sw.getChildCount(); i++) {
+            FrameLayout b = (FrameLayout) sw.getChildAt(i);
+            boolean on = "pointer".equals(b.getTag()) ? Prefs.pointer(mode) : !Prefs.pointer(mode);
+            b.setBackground(on ? ui.round(ui.dark ? 0xFF45454D : 0xFFFFFFFF, 9) : null);
+            ((Icons.IconDrawable) ((ImageView) b.getChildAt(0)).getDrawable()).setColor(on ? ui.text : ui.text3);
+            if (b.getChildCount() > 1) b.getChildAt(1).setVisibility("point".equals(mode) ? View.VISIBLE : View.GONE);
+        }
     }
 
     private static void paintStyleSwitch(LinearLayout sw, String mode, Ui ui) {
@@ -760,7 +827,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             mp.hint = "";
             addView(tp, new FrameLayout.LayoutParams(-1, -1));
             addView(mp, new FrameLayout.LayoutParams(-1, -1));
-            modes = styleSwitch(34);
+            modes = miniSwitch();
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
             lp.setMargins(0, ui.dp(6), ui.dp(6), 0);
             addView(modes, lp);
@@ -775,31 +842,55 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             mp.setVisibility(mouseNow ? View.VISIBLE : View.GONE);
             mp.point = "point".equals(m);
             mp.holdNothing = prefs.holdNothing();
-            paintStyleSwitch(modes, m, ui);
+            tp.hint = "Swipe to move · Tap for OK · Two fingers for volume";
+            mp.hint = mp.point ? "Thumb down + move the phone · Tap to click · Two fingers to scroll"
+                    : "Slide to move · Tap to click · Two fingers to scroll";
+            tp.invalidate();
+            mp.invalidate();
+            paintMiniSwitch(modes, m);
         }
     }
 
+    private LinearLayout padToggles;
+    private FrameLayout invertToggle, handToggle;
+
+    private FrameLayout padToggle(String svg, String label, Runnable run) {
+        FrameLayout b = new FrameLayout(this);
+        b.addView(ui.icon(svg, ui.text2, false, 16), new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
+        b.setContentDescription(label);
+        b.setClickable(true);
+        b.setOnClickListener(v -> { tick(); run.run(); });
+        return b;
+    }
+
+    /** The toggles' "on" look: the accent behind a white icon. */
     private void updateInvertButton() {
-        if (invertButton == null) return;
-        boolean on = prefs.invertScroll();
-        invertButton.setBackground(ui.round(on ? ui.accent : (ui.dark ? 0xFF2A2A30 : 0xFFE9E9EE), 12));
-        invertButton.setTextColor(on ? Color.WHITE : ui.text2);
+        if (invertToggle == null) return;
+        paintToggle(invertToggle, prefs.invertScroll());
+        paintToggle(handToggle, prefs.leftHanded());
+    }
+
+    private void paintToggle(FrameLayout b, boolean on) {
+        b.setBackground(on ? ui.round(ui.accent, 9) : null);
+        ((Icons.IconDrawable) ((ImageView) b.getChildAt(0)).getDrawable()).setColor(on ? Color.WHITE : ui.text3);
     }
 
     private void applyPadMode() {
         String m = prefs.padMode();
         boolean isMouse = Prefs.pointer(m);
-        if (invertButton != null) invertButton.setVisibility(isMouse ? View.VISIBLE : View.GONE);
+        if (invertToggle != null) invertToggle.setVisibility(isMouse ? View.VISIBLE : View.GONE);
         touchpad.setVisibility("touchpad".equals(m) ? View.VISIBLE : View.GONE);
         dpad.setVisibility("arrows".equals(m) ? View.VISIBLE : View.GONE);
         mousePad.setVisibility(isMouse ? View.VISIBLE : View.GONE);
         mousePad.point = "point".equals(m);
         updateShakeWatch();
         touchpad.pointer = false;
-        touchpad.hint = prefs.hintsSeen() ? "" : "Swipe to move · Tap = OK · Hold a swipe = keep moving\nDouble-tap = pause · Two fingers = volume";
-        mousePad.hint = prefs.hintsSeen() ? "" : mousePad.point
-                ? "Thumb down + move the phone = point · Tap = click\nShake = cursor to the middle · Two fingers = scroll"
-                : "Slide = move · Tap = click · Hold still = hold OK\nTwo fingers = scroll · Two-finger tap = right click";
+        // 0.23-beta.7: the hint line stays.
+        touchpad.hint = "Swipe to move · Tap for OK · Two fingers for volume";
+        String hold = prefs.holdNothing() ? "" : prefs.mouseHoldOk() ? " / Hold for OK" : " / Hold to drag";
+        mousePad.hint = mousePad.point
+                ? "Thumb down + move the phone · Tap to click · Two fingers to scroll"
+                : "Slide to move · Tap to click" + hold + " · Two fingers to scroll";
         touchpad.invalidate();
         mousePad.invalidate();
         if (volumeRowView != null) {
@@ -1118,12 +1209,14 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         recentLine = recent;
         p.addView(recent, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(34)), 4, 14, 0, 0));
 
-        p.addView(sectionLabel("PINNED"), ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 20, 0, 10));
+        View pinnedLabel = sectionLabel("PINNED");
+        p.addView(pinnedLabel, ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 20, 0, 10));
         tileGrid = ui.column();
         p.addView(tileGrid);
         TextView hint = ui.text("Hold a tile to change it", 12, ui.text3, false);
         hint.setGravity(Gravity.CENTER);
         p.addView(hint, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 10, 0, 0));
+        searchHides = new View[]{continueBox, recentLine, pinnedLabel, tileGrid, hint};
 
         p.addView(sectionLabel("ALL APPS"), ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 22, 0, 10));
         appsSearch = new EditText(this);
@@ -1138,6 +1231,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         android.graphics.drawable.Drawable mag = Icons.of(Icons.SEARCH, ui.text3, false);
         mag.setBounds(0, 0, ui.dp(18), ui.dp(18));
         appsSearch.setCompoundDrawables(mag, null, null, null);
+        // 0.23-beta.7: while searching, only the search box and its results (and the header); back when the keyboard goes.
+        appsSearch.setOnFocusChangeListener((v, has) -> setSearching(has));
         appsSearch.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence cs, int a, int b, int c) {}
             public void onTextChanged(CharSequence cs, int a, int b, int c) {}
@@ -1151,12 +1246,50 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         LinearLayout wrap = ui.column();
         if (prefs.miniPad()) {
             wrap.addView(s, new LinearLayout.LayoutParams(-1, 0, 1));
-            wrap.addView(new MiniPad(), ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(110)), 0, 10, 0, 0));
+            appsMini = new MiniPad();
+            wrap.addView(appsMini, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(110)), 0, 10, 0, 0));
         } else {
             wrap.addView(s, new LinearLayout.LayoutParams(-1, -1));
         }
         return wrap;
     }
+
+    private View[] searchHides = new View[0];
+    private View appsMini, bottomBarView;
+    private boolean searching;
+
+    /** 0.23-beta.7: the Apps search on its own: the rest of the page, the mini pad, the volume and bottom bars hide. */
+    private void setSearching(boolean on) {
+        if (on == searching) return;
+        searching = on;
+        int vis = on ? View.GONE : View.VISIBLE;
+        for (View v : searchHides) if (v != null) v.setVisibility(vis);
+        if (appsMini != null) appsMini.setVisibility(vis);
+        if (volumeRowView != null) volumeRowView.setVisibility(vis);
+        if (bottomBarView != null) bottomBarView.setVisibility(vis);
+        if (!on && recentLine != null && recentRow.getChildCount() == 0) recentLine.setVisibility(View.GONE);
+        if (on && appsScroll != null) appsScroll.post(() -> appsScroll.smoothScrollTo(0, Math.max(0, appsSearch.getTop() - ui.dp(8))));
+    }
+
+    /** The keyboard closing (Back, or its own button) ends the search view; the window shrinks above the keyboard. */
+    private void watchKeyboard() {
+        root.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+            if (!searching || appsSearch == null) return;
+            boolean imeUp;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsets in = root.getRootWindowInsets();
+                imeUp = in != null && in.isVisible(android.view.WindowInsets.Type.ime());
+            } else {
+                android.graphics.Rect r = new android.graphics.Rect();
+                root.getWindowVisibleDisplayFrame(r);
+                imeUp = root.getRootView().getHeight() - r.bottom > ui.dp(120);
+            }
+            if (imeUp) keyboardSeen = true;
+            else if (keyboardSeen) { keyboardSeen = false; appsSearch.clearFocus(); setSearching(false); }
+        });
+    }
+
+    private boolean keyboardSeen;
 
     private FrameLayout continueBox;
     private View recentLine;
@@ -1227,11 +1360,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         recentRow.removeAllViews();
         int n = 0;
         for (String e : prefs.recent()) {
-            if (idOf(e).equals(idOf(last)) || n >= 4) continue;
+            if (idOf(e).equals(idOf(last)) || idOf(e).startsWith("input:") || n >= 4) continue;
             recentRow.addView(recentPill(e));
             n++;
         }
-        recentLine.setVisibility(n == 0 ? View.GONE : View.VISIBLE);
+        if (!searching) recentLine.setVisibility(n == 0 ? View.GONE : View.VISIBLE);
         if (appsList != null && (appsList.getChildCount() == 0 || appsListDirty)) {
             appsListDirty = false;
             fillAppList(appsList, appsSearch.getText().toString(), -1);
@@ -1455,11 +1588,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private View recentPill(String entry) {
         String id = idOf(entry);
         LinearLayout pill = ui.row();
-        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
-        g.setCornerRadius(ui.dp(17));
-        g.setStroke(ui.dp(1), ui.text3, ui.dp(4), ui.dp(3));
-        pill.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(ui.dark ? 0x33FFFFFF : 0x22000000), g, ui.round(Color.WHITE, 17)));
+        pill.setBackground(ui.pressable(ui.surface2, 17));   // 0.23-beta.7: a plain filled pill
         pill.setPadding(ui.dp(5), 0, ui.dp(12), 0);
         ImageView img = new ImageView(this);
         img.setImageDrawable(Icons.of(id.startsWith("input:") ? Icons.MONITOR : Icons.APP, ui.text2, false));
@@ -1558,6 +1687,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (id.startsWith("input:") && name.replace(" ", "").equalsIgnoreCase("HDMI" + id.substring(6))) {
             try { String n = tv.inputName(Integer.parseInt(id.substring(6))); if (!n.isEmpty()) name = n; } catch (NumberFormatException ignored) {}
         }
+        if (quick && !id.isEmpty()) {   // 0.23-beta.7: a name of your own for this top tile
+            String own = prefs.tileName(index, id);
+            if (!own.isEmpty()) name = own;
+        }
         boolean current = !nowOnTv.isEmpty() && nowOnTv.equals(id);
         LinearLayout t = ui.row();
         t.setBackground(current ? rippleOutlined(ui.accentSoft, ui.accent) : rippleOutlined(ui.surface, ui.line));
@@ -1624,8 +1757,35 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         t.setClickable(true);
         t.setContentDescription(name);
         t.setOnClickListener(v -> { tick(); if (id.isEmpty()) showAllApps(index); else open(entry); });
-        t.setOnLongClickListener(v -> { tick(); showAllApps(index); return true; });
+        t.setOnLongClickListener(v -> { tick(); if (quick && !id.isEmpty()) tileMenu(index, id); else showAllApps(index); return true; });
         return t;
+    }
+
+    /** 0.23-beta.7: holding a top tile: change it, rename it, or go back to the TV's own name. */
+    private void tileMenu(int index, String id) {
+        boolean own = !prefs.tileName(index, id).isEmpty();
+        String[] items = own ? new String[]{"Change input or app", "Rename", "Use the TV's name"} : new String[]{"Change input or app", "Rename"};
+        new AlertDialog.Builder(this).setItems(items, (d, which) -> {
+            if (which == 0) showAllApps(index);
+            else if (which == 1) renameTile(index, id);
+            else { prefs.tileName(index, id, ""); refreshTiles(); Controls.refresh(this); }
+        }).show();
+    }
+
+    private void renameTile(int index, String id) {
+        EditText f = new EditText(this);
+        String own = prefs.tileName(index, id);
+        String entry = prefs.tiles().get(index);
+        f.setText(own.isEmpty() ? displayName(entry) : own);
+        f.setSelectAllOnFocus(true);
+        f.setSingleLine(true);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(ui.dp(22), ui.dp(8), ui.dp(22), 0);
+        box.addView(f);
+        new AlertDialog.Builder(this).setTitle("Rename").setView(box)
+                .setPositiveButton("Save", (d, w) -> { prefs.tileName(index, id, f.getText().toString()); refreshTiles(); Controls.refresh(this); })
+                .setNegativeButton("Cancel", null).show();
+        f.requestFocus();
     }
 
     private Drawable rippleOutlined(int fill, int stroke) {
@@ -2762,7 +2922,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private int tourStep;
 
     private static final String[][] TOUR = {
-        {"remote", "Touchpad and its styles", "Swipe to move, tap for OK. The icons at the top switch between Touchpad, Arrows, Mouse and Point."},
+        {"remote", "Touchpad and its styles", "The icons at the top pick the style: Touchpad (swipe = arrows, tap = OK), Arrows, Mouse (the phone is the TV's Bluetooth mouse) and Point (move the phone to point). The other corner: Invert scrolling and Left-handed. The small touchpad on Playing and Apps has two: Touchpad and Pointer; tap Pointer again to turn the gyro on or off (a green dot shows it's on)."},
         {"remote", "More buttons", "Tap here, or swipe up, for Source, Guide, channels, numbers and the colour keys."},
         {"playing", "The skip bar", "Tap << or >> to skip. Drag the dot to skip further; the further you drag, the faster. It springs back when you let go."},
         {"apps", "Apps", "Continue where you left off, your recent and pinned apps, and every app on the TV. Hold a tile to change it."},
@@ -3013,7 +3173,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                     if (!now.isEmpty()) {
                         nowOnTv = tileIdFor(now);
                         String name = nameFor(nowOnTv);
-                        if (name != null) prefs.lastApp(nowOnTv + "|" + name);
+                        if (name != null) { prefs.lastApp(nowOnTv + "|" + name); prefs.opened(nowOnTv + "|" + name); }
                     } else {
                         // 1.18: no app in front: the input the TV is on, where IP Control is paired (getTVStates).
                         tv.tvStates(st -> {

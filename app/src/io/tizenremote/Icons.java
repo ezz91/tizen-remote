@@ -67,6 +67,10 @@ final class Icons {
     static final String PLUS = "M12 5v14 M5 12h14";
     static final String MINUS = "M5 12h14";
     static final String CHECK = "M6 12l4 4 8-8";
+    // 0.23-beta.7
+    static final String INVERT = "M8 4v16 M4 8l4-4 4 4 M16 20V4 M12 16l4 4 4-4";
+    static final String HAND = "M8 13V5.5a1.5 1.5 0 0 1 3 0V12 M11 11V4.5a1.5 1.5 0 0 1 3 0V12 M14 11.5V6a1.5 1.5 0 0 1 3 0v8a6 6 0 0 1-6 6h-1a5 5 0 0 1-4-2l-2.6-3.9a1.5 1.5 0 0 1 2.5-1.6L8 15";
+    static final String PEN = "M4 20h4L19 9l-4-4L4 16z M14 6l4 4";
 
     /** An icon in the given colour, stroked (filled for solid shapes such as play and pause). */
     static Drawable of(String svg, int color, boolean fill) {

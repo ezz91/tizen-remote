@@ -100,6 +100,22 @@ final class Prefs {
 
     /** What a still half second on the mouse pad does: hold OK, as the TV's remote does (true), or hold the button to drag. */
     boolean mouseHoldOk() { return p.getBoolean("mouseHoldOk", true); }
+    /**
+     * 0.23-beta.7: Recent starts again once, without the inputs and entries earlier versions put there.
+     */
+    void cleanRecentOnce() {
+        if (p.getBoolean("recentCleaned7", false)) return;
+        p.edit().putBoolean("recentCleaned7", true).apply();
+        t().edit().remove("recent").apply();
+    }
+
+    /** 0.23-beta.7: a top tile's own name, kept per tile and per input or app (so swapping back keeps it); "" = none. */
+    String tileName(int i, String id) { return t().getString("tileName" + i + ":" + id, ""); }
+    void tileName(int i, String id, String name) {
+        if (name == null || name.trim().isEmpty()) t().edit().remove("tileName" + i + ":" + id).apply();
+        else t().edit().putString("tileName" + i + ":" + id, name.trim()).apply();
+    }
+
     /** 0.23-beta.6: Point mode: how many degrees of turn cross the TV's width (Settings > Calibrate pointing). */
     float pointSpanDeg() { return p.getFloat("pointSpanDeg", 30f); }
     void pointSpanDeg(float d) { p.edit().putFloat("pointSpanDeg", d).apply(); }
@@ -168,6 +184,7 @@ final class Prefs {
     }
 
     void opened(String entry) {
+        if (entry.startsWith("input:") || entry.isEmpty()) return;   // 0.23-beta.7: Recent holds apps only
         List<String> l = recent();
         l.remove(entry);
         l.add(0, entry);

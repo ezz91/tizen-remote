@@ -132,13 +132,16 @@ public class Controls extends BroadcastReceiver {
 
     /** The first three tiles, whatever they are on this TV (inputs or apps), with their names. */
     static void sources(Context c, RemoteViews v, int color) {
-        List<String> tiles = new Prefs(c).tiles();
+        Prefs p = new Prefs(c);
+        List<String> tiles = p.tiles();
         int[][] ids = {{R.id.t0, R.id.t0i, R.id.t0l}, {R.id.t1, R.id.t1i, R.id.t1l}, {R.id.t2, R.id.t2i, R.id.t2l}};
         for (int n = 0; n < 3 && n < tiles.size(); n++) {
             String e = tiles.get(n);
+            String own = p.tileName(n, Actions.idOf(e));   // 0.23-beta.7: a tile's own name
+            String name = own.isEmpty() ? Actions.nameOf(e) : own;
             v.setImageViewBitmap(ids[n][1], tileIcon(c, Actions.idOf(e), color));
-            v.setTextViewText(ids[n][2], Actions.nameOf(e));
-            v.setContentDescription(ids[n][0], Actions.nameOf(e));
+            v.setTextViewText(ids[n][2], name);
+            v.setContentDescription(ids[n][0], name);
             v.setOnClickPendingIntent(ids[n][0], command(c, "t" + n));
         }
     }
@@ -190,6 +193,12 @@ public class Controls extends BroadcastReceiver {
                 .setTimeoutAfter(4 * 3600_000L)
                 .build();
         return n;
+    }
+
+    /** 0.23-beta.7: shown again with what changed (a renamed tile), only if it's showing. */
+    static void refresh(Context c) {
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        for (android.service.notification.StatusBarNotification n : nm.getActiveNotifications()) if (n.getId() == ID) { show(c); return; }
     }
 
     static void hide(Context c) {

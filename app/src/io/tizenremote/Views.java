@@ -417,14 +417,16 @@ final class Views {
 
         @Override protected void onDraw(Canvas c) {
             float w = getWidth(), ht = getHeight(), s = strip(), b = bottomStrip();
-            // The scroll strips, each marked with a faint line and a few dots.
-            float lx = leftHanded ? s : w - s;
-            c.drawLine(lx, ui.dp(56), lx, ht - b - ui.dp(10), line);
-            c.drawLine(ui.dp(18), ht - b, w - ui.dp(18), ht - b, line);
-            float cx = leftHanded ? s / 2 : w - s / 2, mid = (ui.dp(56) + ht - b) / 2;
-            c.drawText("▲", cx, mid - ui.dp(14), label);
-            c.drawText("▼", cx, mid + ui.dp(22), label);
-            c.drawText("◀  scroll  ▶", w / 2, ht - b / 2 + ui.dp(4), label);
+            if (!noStrips) {   // 0.23-beta.7: the mini pad is a clean surface
+                // The scroll strips, each marked with a faint line and a few dots.
+                float lx = leftHanded ? s : w - s;
+                c.drawLine(lx, ui.dp(56), lx, ht - b - ui.dp(10), line);
+                c.drawLine(ui.dp(18), ht - b, w - ui.dp(18), ht - b, line);
+                float cx = leftHanded ? s / 2 : w - s / 2, mid = (ui.dp(56) + ht - b) / 2;
+                c.drawText("▲", cx, mid - ui.dp(14), label);
+                c.drawText("▼", cx, mid + ui.dp(22), label);
+                c.drawText("◀  scroll  ▶", w / 2, ht - b / 2 + ui.dp(4), label);
+            }
             if (fingerX >= 0) {
                 ring.setColor(holding ? ui.accent : (ui.dark ? 0x33FFFFFF : 0x33000000));
                 c.drawCircle(fingerX, fingerY, ui.dp(22), fill);
@@ -432,7 +434,7 @@ final class Views {
             }
             if (!hint.isEmpty()) {
                 String[] lines = hint.split("\n");
-                float y = ht - b - ui.dp(18) - (lines.length - 1) * ui.dp(17);
+                float y = ht - b - ui.dp(noStrips ? 12 : 18) - (lines.length - 1) * ui.dp(17);
                 for (String l : lines) { c.drawText(l, (leftHanded ? w + s : w - s) / 2f, y, hintPaint); y += ui.dp(17); }
             }
         }

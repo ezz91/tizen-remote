@@ -1,5 +1,24 @@
 # Tizen Remote: changes
 
+## 0.23-beta.7 (1 December 2026)
+
+Round 4 of the design. Untested on the TV.
+
+- Big pad: the four style icons as before (Touchpad, Arrows, Mouse, Point). Where the Invert chip was, two small icon
+  toggles with an "on" highlight: Invert scrolling (Mouse and Point) and Left-handed (the scroll strip, the style
+  icons and Back move to the left). The hint line stays: "Slide to move · Tap to click / Hold for OK · Two fingers to
+  scroll" (or what Holding still is set to; the touchpad and Point have their own line).
+- Mini touchpad: a clean surface (no scroll strips or their marks), a hint line at the bottom, and two icons:
+  Touchpad and Pointer (the Bluetooth mouse). Pointer again turns the gyro on or off ("Gyro on"/"Gyro off", a
+  small green dot while it's on): the same Mouse/Point setting as the big pad.
+- Apps search: while typing, only the header, the search box and the results show (Continue, Recent, Pinned, the
+  mini touchpad, the volume and bottom bars hide); they come back when the keyboard closes.
+- Recent: apps only, ones really opened from the remote or seen on the TV; inputs never. Plain filled pills with the
+  app's icon. Earlier entries are cleared once.
+- Top tiles: holding one opens Change input or app, Rename, and Use the TV's name. A name of your own is kept per tile
+  and per input or app (swapping away and back keeps it), on the lock-screen controls too; long names end in "…".
+- Tour: the first step explains the style icons, Invert, Left-handed and the mini pad's Pointer and gyro.
+
 ## 0.23-beta.6 (1 December 2026)
 
 With Nuvio build `NuvioTV-Tizen-1.5.2-titles-tracks-click-2.wgt`. Untested on the TV.
