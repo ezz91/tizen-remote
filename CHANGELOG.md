@@ -1,5 +1,17 @@
 # Tizen Remote: changes
 
+## 0.23-beta.14 (1 December 2026)
+
+- Apps, the Continue card: it was drawn once, often before Nuvio's link or the TV's app names had answered, and
+  nothing drew it again (only the Playing tab listened to Nuvio). Now Apps listens too and the card is drawn again
+  whenever Nuvio's "now" or Continue Watching list, or the TV's app list, arrives. While Nuvio plays: PLAYING NOW ·
+  NUVIO with the poster, title, "S1 · E1 · title · 23 min left" and a progress bar; a tap opens Playing. Otherwise
+  Nuvio's Continue Watching, or the app before Home with its name and icon (the names the tiles use). With nothing
+  to show there's no card, and a card that fails to draw is left out (and logged), never half-drawn.
+- Pinned tiles: names are cleaned of invisible characters; with no name left, the TV's or a known name, else the
+  app's id. The Connection log says what a nameless pin holds ("Pinned tile n: stored id …"). Holding a pinned tile
+  offers Change app and Unpin.
+
 ## 0.23-beta.13 (1 December 2026)
 
 - Playing with Nuvio, Sync off: the bar becomes the skip slider (« », and the dot that rests in the middle: drag it

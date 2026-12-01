@@ -1234,9 +1234,17 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     /** A "now" from Nuvio: kept with the time it came, and the card follows. */
     private void onNuvioNow(org.json.JSONObject d) {
-        if (d.optBoolean("closed")) { nowData = null; updateNowCard(); return; }
+        if (d.optBoolean("closed")) { nowData = null; updateNowCard(); if ("apps".equals(tab)) refreshTiles(); return; }
+        String key = d.optString("title") + "|" + d.optString("subtitle") + "|" + d.optBoolean("playing");
+        boolean fresh = nuvioPlayingNow() == null;
         nowData = d;
         nowAt = SystemClockNow();
+        // 0.23-beta.14: the Apps card follows (a new title or state at once, the time left every 20 s).
+        if ("apps".equals(tab) && (fresh || !key.equals(continueKey) || SystemClockNow() - continueDrawnAt > 20_000)) {
+            continueKey = key;
+            continueDrawnAt = SystemClockNow();
+            refreshTiles();
+        }
         if (!NUVIO.equals(nowOnTv)) { nowOnTv = NUVIO; refreshTiles(); }
         if (playIcon != null) playIcon.setImageDrawable(Icons.of(d.optBoolean("playing") ? Icons.PAUSE : Icons.PLAY, ui.dark ? 0xFF111111 : Color.WHITE, true));
         updateNowCard();
@@ -1244,11 +1252,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     /** Listening only while Playing shows and the app is in front. */
     private void updateNowWatch() {
-        boolean on = isResumed && "playing".equals(tab) && tv != null && !tv.host().isEmpty();
+        boolean on = isResumed && ("playing".equals(tab) || "apps".equals(tab)) && tv != null && !tv.host().isEmpty();
         tv.nuvioWatch(on, this::onNuvioNow);
         h.removeCallbacks(nowTick);
-        if (on) h.postDelayed(nowTick, 250);
-        else nowData = null;
+        if (on && "playing".equals(tab)) h.postDelayed(nowTick, 250);
     }
 
     private final Runnable nowTick = new Runnable() {
@@ -1669,11 +1676,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         // Continue on: the app before Home (else the newest one opened).
         String last = prefs.lastApp();
         if (last.isEmpty()) for (String e : prefs.recent()) if (!idOf(e).startsWith("input:")) { last = e; break; }
-        continueBox.removeAllViews();
-        // 0.23-beta.6: with Nuvio the app before Home, its own Continue Watching (through the link), when there is one.
-        org.json.JSONObject cw = NUVIO.equals(idOf(last)) ? cachedNuvioCw() : null;
-        continueBox.addView(cw != null ? nuvioCard(cw) : continueCard(last), new FrameLayout.LayoutParams(-1, ui.dp(cw != null ? 104 : 96)));
-        if (NUVIO.equals(idOf(last))) askNuvioCw();
+        drawContinue(last);
 
         // Recent: up to 4 small pills, not counting the Continue app.
         recentRow.removeAllViews();
@@ -1712,7 +1715,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             row.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
             return card;
         }
-        String id = idOf(entry), name = nameOf(entry);
+        String id = idOf(entry), name = cleanName(nameOf(entry));
+        if (name.isEmpty() || name.equals(id)) name = appName(id);   // 0.23-beta.14: the same names the tiles use
         FrameLayout ib = new FrameLayout(this);
         ib.setBackground(ui.round(ui.surface2, 14));
         ImageView img = new ImageView(this);
@@ -1758,6 +1762,59 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         return card;
     }
 
+    // MARK: - 0.23-beta.14: the Continue card, drawn again whenever its information arrives
+
+    private String continueKey = "";
+    private long continueDrawnAt;
+
+    /**
+     * Nuvio playing now (its live "now"): PLAYING NOW · NUVIO, a tap opens Playing. Else, with Nuvio the app before
+     * Home, its Continue Watching. Else the app before Home, always with its name and icon. Nothing known: no card.
+     * A card that fails to draw is left out (and logged) rather than left half-drawn.
+     */
+    private void drawContinue(String last) {
+        if (continueBox == null) return;
+        try {
+            org.json.JSONObject now = nuvioPlayingNow();
+            org.json.JSONObject cw = now == null && NUVIO.equals(idOf(last)) ? cachedNuvioCw() : null;
+            View card;
+            int hDp = 104;
+            if (now != null) {
+                long dur = now.optLong("durationMs"), pos = Math.min(dur > 0 ? dur : Long.MAX_VALUE, now.optLong("positionMs") + (now.optBoolean("playing") ? SystemClockNow() - nowAt : 0));
+                org.json.JSONObject it = new org.json.JSONObject()
+                        .put("title", now.isNull("title") ? "" : now.optString("title", ""))
+                        .put("poster", now.isNull("poster") ? "" : now.optString("poster", ""))
+                        .put("positionMs", pos).put("durationMs", dur);
+                String sub = now.isNull("subtitle") ? "" : now.optString("subtitle", "");
+                String left = dur > 0 && pos < dur ? Math.max(1, (dur - pos) / 60_000) + " min left" : "";
+                String line = sub.isEmpty() ? left : left.isEmpty() ? sub : sub + " · " + left;
+                card = nuvioCard(it, "PLAYING NOW · NUVIO", line, () -> showTab("playing"));
+            } else if (cw != null) {
+                card = nuvioCard(cw, null, null, null);
+            } else if (!idOf(last).isEmpty()) {
+                card = continueCard(last);
+                hDp = 96;
+            } else {
+                card = null;
+            }
+            continueBox.removeAllViews();
+            if (card != null) continueBox.addView(card, new FrameLayout.LayoutParams(-1, ui.dp(hDp)));
+            continueBox.setVisibility(card != null ? View.VISIBLE : View.GONE);
+        } catch (Exception e) {
+            tv.log("Continue card couldn't be drawn: " + e);
+            continueBox.removeAllViews();
+            continueBox.setVisibility(View.GONE);
+            appsDirty = true;   // drawn again when Apps next shows
+        }
+        if (NUVIO.equals(idOf(last))) askNuvioCw();
+    }
+
+    /** Nuvio's live "now", while it's fresh (it comes about once a second while its player is open). */
+    private org.json.JSONObject nuvioPlayingNow() {
+        org.json.JSONObject d = nowData;
+        return d != null && SystemClockNow() - nowAt < 15_000 ? d : null;
+    }
+
     // MARK: - 0.23-beta.6: Nuvio's Continue Watching, through the link
 
     private long cwAskedAt;
@@ -1776,15 +1833,14 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 org.json.JSONArray items = r == null ? null : r.optJSONArray("items");
                 if (items == null) return;   // Nuvio isn't open, or an older build: the card stays as it was
                 org.json.JSONObject first = items.optJSONObject(0);
-                String was = prefs.nuvioCw();
                 prefs.nuvioCw(first == null ? "" : first.toString());
-                if (!was.equals(prefs.nuvioCw()) && "apps".equals(tab)) refreshTiles();
+                if ("apps".equals(tab)) refreshTiles();   // 0.23-beta.14: always, the first draw may have been too early
             });
         } catch (Exception ignored) {}
     }
 
     /** The card: CONTINUE WATCHING · NUVIO, the title, "S2 · E4 · 23 min left", a thin progress bar and the poster. */
-    private View nuvioCard(org.json.JSONObject it) {
+    private View nuvioCard(org.json.JSONObject it, String header, String line, Runnable tap) {
         FrameLayout card = new FrameLayout(this);
         int base = ui.dark ? (ui.black ? 0xFF0E0E11 : 0xFF17171C) : ui.surface;
         card.setBackground(ui.outlined(base, 22, ui.line));
@@ -1803,7 +1859,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (url.startsWith("https://")) loadPoster(url, bmp -> pi.setImageDrawable(new BitmapDrawable(getResources(), bmp)));
         LinearLayout names = ui.column();
         names.setPadding(ui.dp(12), 0, ui.dp(8), 0);
-        TextView k = ui.text("CONTINUE WATCHING · NUVIO", 10, ui.text3, true);
+        TextView k = ui.text(header != null ? header : "CONTINUE WATCHING · NUVIO", 10, header != null ? ui.accent : ui.text3, true);
         k.setLetterSpacing(0.08f);
         names.addView(k);
         String title = it.isNull("title") ? "" : it.optString("title", "");
@@ -1817,7 +1873,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (!it.isNull("season") && it.has("season")) bits.add("S" + it.optInt("season"));
         if (!it.isNull("episode") && it.has("episode")) bits.add("E" + it.optInt("episode"));
         if (dur > 0 && pos < dur) bits.add(Math.max(1, (dur - pos) / 60_000) + " min left");
-        TextView sub = ui.text(String.join(" · ", bits), 12, ui.text2, false);
+        TextView sub = ui.text(line != null ? line : String.join(" · ", bits), 12, ui.text2, false);
         sub.setSingleLine(true);
         names.addView(sub);
         if (dur > 0) {
@@ -1839,7 +1895,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 android.content.res.ColorStateList.valueOf(ui.dark ? 0x33FFFFFF : 0x22000000), null, ui.round(Color.WHITE, 22)));
         card.setClickable(true);
         card.setContentDescription("Continue watching " + title + " in Nuvio");
-        card.setOnClickListener(v -> { tick(); playInNuvio(it); });
+        card.setOnClickListener(v -> { tick(); if (tap != null) tap.run(); else playInNuvio(it); });
         return card;
     }
 
@@ -2003,7 +2059,14 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private View tileView(String entry, int index, boolean quick) {
         String id = idOf(entry), name = nameOf(entry);
         // 0.23-beta.12: an app saved without a name (the TV's list had none): the TV's name for it, a known one, or its id.
-        if (!id.isEmpty() && !id.startsWith("input:") && (name.trim().isEmpty() || name.equals(id))) name = appName(id);
+        String stored = name;
+        name = cleanName(name);
+        if (!id.isEmpty() && !id.startsWith("input:") && (name.isEmpty() || name.equals(id))) {
+            name = appName(id);
+            // 0.23-beta.14: say what this pin holds, once, so it can be told apart.
+            if (loggedPins.add(index + ":" + entry)) tv.log("Pinned tile " + (index + 1) + ": stored id \"" + id + "\", name \"" + stored + "\"; shown as \"" + name + "\"");
+        }
+        if (name.isEmpty()) name = id.isEmpty() ? "App" : id;
         // An input still called "HDMI n": the TV's own name for it, where it has one (a console's, over HDMI-CEC).
         if (id.startsWith("input:") && name.replace(" ", "").equalsIgnoreCase("HDMI" + id.substring(6))) {
             try { String n = tv.inputName(Integer.parseInt(id.substring(6))); if (!n.isEmpty()) name = n; } catch (NumberFormatException ignored) {}
@@ -2088,9 +2151,16 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         return t;
     }
 
+    private final java.util.HashSet<String> loggedPins = new java.util.HashSet<>();
+
+    /** A name without invisible characters (zero-width, control) or edge spaces. */
+    private static String cleanName(String n) {
+        return n == null ? "" : n.replaceAll("[\\p{Cc}\\p{Cf}]", "").trim();
+    }
+
     /** An app's name: the TV's list, the remote's list of known apps, else its id. */
     private String appName(String id) {
-        for (Tv.App a : tv.apps()) if (a.id.equals(id) && a.name != null && !a.name.trim().isEmpty()) return a.name;
+        for (Tv.App a : tv.apps()) if (a.id.equals(id) && !cleanName(a.name).isEmpty()) return cleanName(a.name);
         for (String[] k : Tv.KNOWN_APPS) if (k[0].equals(id) || k.length > 2 && k[2].equals(id)) return k[1];
         return id;
     }
