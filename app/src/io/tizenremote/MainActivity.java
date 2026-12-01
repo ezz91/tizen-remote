@@ -316,6 +316,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         appsPage.setVisibility("apps".equals(id) ? View.VISIBLE : View.GONE);
         if ("apps".equals(id) && appsDirty && tileGrid != null) refreshApps(prefs.tiles());
         if (!"apps".equals(id) && searching && appsSearch != null) { appsSearch.clearFocus(); setSearching(false); }
+        // 0.23-beta.8: on Playing, an input guess is checked against Nuvio's link.
+        if ("playing".equals(id) && nowOnTv.startsWith("input:") && tv != null && tv.connected()) inputOrNuvio(nowOnTv);
         for (LinearLayout cell : tabViews) {
             String[] t = (String[]) cell.getTag();
             boolean on = t[0].equals(id);
@@ -784,7 +786,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             boolean on = "pointer".equals(b.getTag()) ? Prefs.pointer(mode) : !Prefs.pointer(mode);
             b.setBackground(on ? ui.round(ui.dark ? 0xFF45454D : 0xFFFFFFFF, 9) : null);
             ((Icons.IconDrawable) ((ImageView) b.getChildAt(0)).getDrawable()).setColor(on ? ui.text : ui.text3);
-            if (b.getChildCount() > 1) b.getChildAt(1).setVisibility("point".equals(mode) ? View.VISIBLE : View.GONE);
+            if (b.getChildCount() > 1) {   // Pointer: the mouse, or the phone while the gyro is on (and the green dot)
+                boolean gyro = "point".equals(mode);
+                ((ImageView) b.getChildAt(0)).setImageDrawable(Icons.of(gyro ? Icons.PHONE : Icons.MOUSE, on ? ui.text : ui.text3, false));
+                b.getChildAt(1).setVisibility(gyro ? View.VISIBLE : View.GONE);
+            }
         }
     }
 
@@ -823,7 +829,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             mp.speed = prefs.mouseSpeed();
             mp.leftHanded = prefs.leftHanded();
             mp.holdNothing = prefs.holdNothing();
-            mp.noStrips = true;
+            mp.compact = true;
             mp.hint = "";
             addView(tp, new FrameLayout.LayoutParams(-1, -1));
             addView(mp, new FrameLayout.LayoutParams(-1, -1));
@@ -842,14 +848,17 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             mp.setVisibility(mouseNow ? View.VISIBLE : View.GONE);
             mp.point = "point".equals(m);
             mp.holdNothing = prefs.holdNothing();
-            tp.hint = "Swipe to move · Tap for OK · Two fingers for volume";
-            mp.hint = mp.point ? "Thumb down + move the phone · Tap to click · Two fingers to scroll"
-                    : "Slide to move · Tap to click · Two fingers to scroll";
+            tp.hint = HINT_TOUCHPAD;
+            mp.hint = mp.point ? HINT_POINT : HINT_MOUSE;
             tp.invalidate();
             mp.invalidate();
             paintMiniSwitch(modes, m);
         }
     }
+
+    static final String HINT_TOUCHPAD = "Slide to move · Tap for OK";
+    static final String HINT_MOUSE = "Slide to move · Tap to click\nTwo fingers to scroll";
+    static final String HINT_POINT = "Hold your thumb down and aim\nLift, then tap to click";
 
     private LinearLayout padToggles;
     private FrameLayout invertToggle, handToggle;
@@ -885,12 +894,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         mousePad.point = "point".equals(m);
         updateShakeWatch();
         touchpad.pointer = false;
-        // 0.23-beta.7: the hint line stays.
-        touchpad.hint = "Swipe to move · Tap for OK · Two fingers for volume";
-        String hold = prefs.holdNothing() ? "" : prefs.mouseHoldOk() ? " / Hold for OK" : " / Hold to drag";
-        mousePad.hint = mousePad.point
-                ? "Thumb down + move the phone · Tap to click · Two fingers to scroll"
-                : "Slide to move · Tap to click" + hold + " · Two fingers to scroll";
+        // 0.23-beta.8: short hints, at most two lines, fitted inside the pad.
+        touchpad.hint = HINT_TOUCHPAD;
+        mousePad.hint = mousePad.point ? HINT_POINT : HINT_MOUSE;
         touchpad.invalidate();
         mousePad.invalidate();
         if (volumeRowView != null) {
@@ -1128,6 +1134,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private void trackButton(boolean subtitles) {
         tick();
         if (!tv.connected()) { notSent(); return; }
+        if (nowOnTv.startsWith("input:")) {   // 0.23-beta.8: ask Nuvio before believing the input
+            try {
+                tv.nuvioAsk(new org.json.JSONObject().put("t", "ping"), "pong", 1500, (why, r) -> {
+                    if (r != null) { nowOnTv = NUVIO; refreshTiles(); tv.key(subtitles ? "KEY_RED" : "KEY_GREEN"); }
+                    else toast("On " + nowOnTvName() + " there are no subtitles or audio tracks to pick");
+                });
+            } catch (Exception ignored) {}
+            return;
+        }
         // 0.23-beta.3: our Nuvio build (NuvioTV-Tizen-1.5.2-titles-tracks) opens its own subtitle menu on Red and its
         // audio menu on Green (a second press closes it).
         if (NUVIO.equals(nowOnTv)) { tv.key(subtitles ? "KEY_RED" : "KEY_GREEN"); return; }
@@ -1143,11 +1158,24 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** On an HDMI input there's no player to ask: Subtitles and Audio grey out (the pause button stays). */
     private void updatePlayingButtons() {
         if (subsButton == null) return;
+        // 0.23-beta.8: greyed only on an input the TV confirmed (and Nuvio's link didn't answer), and never switched
+        // off: a tap asks again, so a stale guess can't block them.
         boolean input = nowOnTv.startsWith("input:");
-        for (View v : new View[]{subsButton, audioButton, subsLabel, audioLabel}) {
-            v.setAlpha(input ? 0.3f : 1f);
-            v.setEnabled(!input);
-        }
+        for (View v : new View[]{subsButton, audioButton, subsLabel, audioLabel}) v.setAlpha(input ? 0.3f : 1f);
+    }
+
+    /**
+     * 0.23-beta.8: the TV's input (IP Control) stays on the last HDMI while an app runs, so an "HDMI" answer is checked
+     * against Nuvio's link first: if Nuvio answers, it's Nuvio.
+     */
+    private void inputOrNuvio(String inputId) {
+        try {
+            tv.nuvioAsk(new org.json.JSONObject().put("t", "ping"), "pong", 1500, (why, r) -> {
+                if (r != null) { nowOnTv = NUVIO; tv.log("On the TV: Nuvio (its link answered; the TV's input says " + inputId + ")"); }
+                else nowOnTv = inputId;
+                refreshTiles();
+            });
+        } catch (Exception e) { nowOnTv = inputId; refreshTiles(); }
     }
 
     /** A round button that runs something (Subtitles, Audio). */
@@ -2196,6 +2224,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         action(c, "Calibrate pointing", "Point at the TV's left edge, then its right", Math.round(prefs.pointSpanDeg()) + "°", this::calibratePointing);
         pick(c, "Point sensitivity", "After calibration", new String[]{"60%", "80%", "100%", "125%", "150%"},
                 new int[]{60, 80, 100, 125, 150}, prefs.pointSensitivity(), v -> prefs.pointSensitivity(v));
+        pick(c, "Steadiness", "Point mode: how much hand shake is ignored", new String[]{"Low", "Medium", "High"},
+                new int[]{1, 2, 3}, prefs.steadiness(), v -> prefs.steadiness(v));
         toggle(c, "Recentre on touch", "Point mode: the pointer starts in the middle", prefs.recentreOnTouch(), on -> prefs.set("recentreOnTouch", on));
         toggle(c, "Mini touchpad", "Above the volume on Playing and Apps", prefs.miniPad(), on -> { prefs.set("miniPad", on); rebuildLook(); });
         pick(c, "Holding still", "On the mouse pad, 1 s (Mouse mode only)",
@@ -3178,7 +3208,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                         // 1.18: no app in front: the input the TV is on, where IP Control is paired (getTVStates).
                         tv.tvStates(st -> {
                             String src = st == null ? "" : st.optString("inputSource");
-                            if (src.toUpperCase(Locale.ROOT).matches("HDMI\\d")) nowOnTv = "input:" + src.substring(4);
+                            if (src.toUpperCase(Locale.ROOT).matches("HDMI\\d")) { inputOrNuvio("input:" + src.substring(4)); return; }
                             else if (st != null && nowOnTv.startsWith("input:")) nowOnTv = "";
                             if (st != null) tv.log("TV states: input " + src);
                             refreshTiles();
@@ -3415,8 +3445,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             // 1.21: a switch to an HDMI input is taken as it is. Asking the apps first (1.19) could find one still
             // reporting itself "visible" behind the input, and that one was marked instead.
             if (src.toUpperCase(Locale.ROOT).matches("HDMI\\d")) {
-                nowOnTv = "input:" + src.substring(4);
-                refreshTiles();
+                inputOrNuvio("input:" + src.substring(4));
             } else {
                 checkNowOnTv(false);
             }
@@ -3535,8 +3564,28 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             if (prefs.recentreOnTouch()) recentre();
         } else if (!on && pointing) {
             pointing = false;
+            pointGen++;   // moves still on their way are dropped: nothing lands with the click
             if (!calibrating) stopPointSensors();
+            // 0.23-beta.8, click-lock: the last 100 ms before the thumb lifted are taken back, so the pointer is
+            // where it was aimed when the lift (and the tap that clicks) began.
+            long now = SystemClockNow();
+            int bx = 0, by = 0;
+            for (long[] m : pointMoves) if (now - m[0] <= 100) { bx += m[1]; by += m[2]; }
+            pointMoves.clear();
+            if ((bx != 0 || by != 0) && hid.connected()) { hid.move(-bx, -by); curX -= bx; curY -= by; }
         }
+    }
+
+    private volatile int pointGen;
+    private volatile long ignoreUntil;
+    private volatile float stillZone = (float) Math.toRadians(5f);
+    /** The pointer's recent moves (uptime, dx, dy), for the click-lock. */
+    private final java.util.ArrayDeque<long[]> pointMoves = new java.util.ArrayDeque<>();
+
+    private void rememberPointMove(int dx, int dy) {
+        long now = SystemClockNow();
+        pointMoves.addLast(new long[]{now, dx, dy});
+        while (!pointMoves.isEmpty() && now - pointMoves.peekFirst()[0] > 300) pointMoves.removeFirst();
     }
 
     private boolean startPointSensors() {
@@ -3545,7 +3594,12 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         Sensor gr = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
         if (gr == null) gr = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         lastGyroAt = 0; pointCarryX = pointCarryY = 0; haveUp = false;
+        int st = prefs.steadiness();
+        fYaw.steadiness(st); fPitch.steadiness(st);
         fYaw.reset(); fPitch.reset();
+        stillZone = (float) Math.toRadians(st == 1 ? 2f : st == 2 ? 3.5f : 5f);
+        ignoreUntil = android.os.SystemClock.elapsedRealtimeNanos() + 150_000_000L;
+        pointMoves.clear();
         countsPerRad = (float) (SCREEN_W / Math.toRadians(Math.max(8f, prefs.pointSpanDeg()))) * prefs.pointSensitivity() / 100f;
         sensors.unregisterListener(gyro);
         sensors.unregisterListener(gravityListener);
@@ -3593,8 +3647,14 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 pt[0] /= pn; pt[1] /= pn; pt[2] /= pn;
                 // Right = pointing × up.
                 r[0] = pt[1] * u[2] - pt[2] * u[1]; r[1] = pt[2] * u[0] - pt[0] * u[2]; r[2] = pt[0] * u[1] - pt[1] * u[0];
-                yaw = wx * u[0] + wy * u[1] + wz * u[2];
-                pitch = wx * r[0] + wy * r[1] + wz * r[2];
+                // 0.23-beta.8: rotation only: the phone rolling around its own pointing axis is taken out first, so
+                // only turning (around gravity) moves sideways and only tilting moves up and down.
+                float ax = 0, ay = 1, az = 0;
+                if (Math.abs(u[1]) > 0.8f) { ay = 0; az = -1; }
+                float roll = wx * ax + wy * ay + wz * az;
+                float qx = wx - roll * ax, qy = wy - roll * ay, qz = wz - roll * az;
+                yaw = qx * u[0] + qy * u[1] + qz * u[2];
+                pitch = qx * r[0] + qy * r[1] + qz * r[2];
             } else {   // no gravity sensor yet: the phone's own axes, as before
                 yaw = wz;
                 pitch = wx;
@@ -3602,15 +3662,21 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             if (calibrating) { calYawDeg += (float) Math.toDegrees(yaw * dt); return; }
             yaw = fYaw.filter(yaw, dt);
             pitch = fPitch.filter(pitch, dt);
+            // 0.23-beta.8: the first 150 ms after the thumb lands are skipped (the touch itself nudges the phone).
+            if (at < ignoreUntil) return;
             float rate = (float) Math.hypot(yaw, pitch);
-            if (rate < 0.012f) return;   // under about 0.7° a second: still
+            // A still zone against tremor that fades in (no hard edge): nothing under half of it, all from 1.5 times it.
+            float scale = Math.max(0f, Math.min(1f, (rate - stillZone * 0.5f) / stillZone));
+            scale = scale * scale * (3 - 2 * scale);
+            if (scale <= 0) return;
             float boost = 1f + 0.35f * Math.max(0f, Math.min(1f, (rate - 1.2f) / 2f));   // fast flicks only
-            pointCarryX += -yaw * dt * countsPerRad * boost;
-            pointCarryY += -pitch * dt * countsPerRad * boost;
+            pointCarryX += -yaw * dt * countsPerRad * boost * scale;
+            pointCarryY += -pitch * dt * countsPerRad * boost * scale;
             int mx = (int) pointCarryX, my = (int) pointCarryY;
             if (mx != 0 || my != 0) {
                 pointCarryX -= mx; pointCarryY -= my;
-                h.post(() -> moveCursor(mx, my));   // small moves, as often as the sensor reads
+                int gen = pointGen;
+                h.post(() -> { if (gen == pointGen) { moveCursor(mx, my); rememberPointMove(mx, my); } });
             }
         }
         @Override public void onAccuracyChanged(Sensor s, int a) {}
@@ -3618,9 +3684,13 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     /** The 1€ filter (Casiez et al.): strong smoothing when slow, little lag when fast. */
     static final class OneEuro {
-        private static final float MIN_CUTOFF = 1.5f, BETA = 0.3f, D_CUTOFF = 1.0f;
+        private static final float D_CUTOFF = 1.0f;
+        /** 0.23-beta.8: steadier when slow (a lower cutoff), still quick when fast. */
+        private float minCutoff = 0.6f, beta = 0.25f;
         private float x, dx;
         private boolean init;
+
+        void steadiness(int s) { minCutoff = s == 1 ? 1.3f : s == 2 ? 0.9f : 0.6f; beta = s == 1 ? 0.35f : 0.25f; }
 
         void reset() { init = false; }
 
@@ -3628,7 +3698,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             if (!init) { init = true; x = v; dx = 0; return v; }
             float d = (v - x) / dt;
             dx += alpha(D_CUTOFF, dt) * (d - dx);
-            x += alpha(MIN_CUTOFF + BETA * Math.abs(dx), dt) * (v - x);
+            x += alpha(minCutoff + beta * Math.abs(dx), dt) * (v - x);
             return x;
         }
 

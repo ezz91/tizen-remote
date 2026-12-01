@@ -122,6 +122,9 @@ final class Prefs {
     /** Point sensitivity in percent (100 = the calibrated span). */
     int pointSensitivity() { return p.getInt("pointSensitivity", 100); }
     void pointSensitivity(int v) { p.edit().putInt("pointSensitivity", v).apply(); }
+    /** 0.23-beta.8: Point mode's steadiness against the hand's tremor: 1 low, 2 medium, 3 high (the default). */
+    int steadiness() { return p.getInt("steadiness", 3); }
+    void steadiness(int v) { p.edit().putInt("steadiness", v).apply(); }
     /** Point mode: the pointer goes to the middle when the thumb touches the pad. */
     boolean recentreOnTouch() { return p.getBoolean("recentreOnTouch", false); }
     /** The one-finger pad above the volume bar on Playing and Apps (and under the open More buttons). */

@@ -1,5 +1,25 @@
 # Tizen Remote: changes
 
+## 0.23-beta.8 (1 December 2026)
+
+Fixes from the beta.7 test. Untested on the TV.
+
+- Hints: short, at most two lines, centred inside the pad (between the scroll strips, 16dp from each side, "…" if
+  still too long). Touchpad: "Slide to move · Tap for OK". Mouse: "Slide to move · Tap to click" / "Two fingers to
+  scroll". Point: "Hold your thumb down and aim" / "Lift, then tap to click". The same on the mini pad.
+- Mini pad: the Pointer icon is the mouse while the gyro is off and the phone while it's on (with the green dot).
+  In Mouse and Point styles it has slim scroll strips that fit inside it (right, or left when left-handed, and along
+  the bottom), with the hint above the bottom one; two fingers scroll too.
+- Subtitles and Audio greyed out in Nuvio: the TV's input (IP Control) stays on the last HDMI while an app runs, so
+  when the "which app is in front" check missed Nuvio, the remote took the TV to be on PC, greyed the buttons and
+  switched them off. Now an HDMI answer is checked against Nuvio's link first (Nuvio wins), the buttons are only
+  greyed on a confirmed input and never switched off, a tap checks again, and in Nuvio they send Red and Green.
+- Point mode: steadier. The phone's roll around its pointing axis is taken out (only turning moves sideways, only
+  tilting moves up and down); a still zone against tremor that fades in (5°/s at High); the 1€ filter steadier when
+  slow; the first 150 ms after the thumb lands are skipped; when the thumb lifts, the last 100 ms of movement are
+  taken back and moves still on their way are dropped, so a click lands where you aimed. Settings: Steadiness (Low,
+  Medium, High; High by default). Calibration and sensitivity stay.
+
 ## 0.23-beta.7 (1 December 2026)
 
 Round 4 of the design. Untested on the TV.

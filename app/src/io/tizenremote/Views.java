@@ -166,11 +166,26 @@ final class Views {
                 c.drawCircle(fingerX, fingerY, ui.dp(22), fill);
                 c.drawCircle(fingerX, fingerY, ui.dp(32), ring);
             }
-            if (!hint.isEmpty()) {
-                String[] lines = hint.split("\n");
-                float y = getHeight() - ui.dp(16) - (lines.length - 1) * ui.dp(17);
-                for (String l : lines) { c.drawText(l, getWidth() / 2f, y, hintPaint); y += ui.dp(17); }
-            }
+            drawHint(c, hint, 0, getWidth(), getHeight() - ui.dp(16), hintPaint, ui);
+        }
+    }
+
+    /**
+     * 0.23-beta.8: a hint of at most 2 lines, centred between left and right with 16dp each side, the last line's
+     * baseline at bottom; a line that still doesn't fit ends in "…".
+     */
+    static void drawHint(Canvas c, String hint, float left, float right, float bottom, Paint p, Ui ui) {
+        if (hint == null || hint.isEmpty()) return;
+        String[] lines = hint.split("\n");
+        int n = Math.min(2, lines.length);
+        float room = right - left - ui.dp(32);
+        if (room <= ui.dp(20)) return;
+        android.text.TextPaint tp = new android.text.TextPaint(p);
+        float y = bottom - (n - 1) * ui.dp(17);
+        for (int i = 0; i < n; i++) {
+            CharSequence l = android.text.TextUtils.ellipsize(lines[i], tp, room, android.text.TextUtils.TruncateAt.END);
+            c.drawText(l, 0, l.length(), (left + right) / 2f, y, p);
+            y += ui.dp(17);
         }
     }
 
@@ -253,10 +268,11 @@ final class Views {
             setContentDescription("Mouse: slide to move, tap to click, hold still to hold OK; two fingers scroll, two-finger tap right-clicks");
         }
 
-        /** 0.23-beta.6: the mini touchpad has no scroll strips (two fingers scroll there). */
-        boolean noStrips;
-        private float strip() { return noStrips ? 0 : ui.dp(46); }
-        private float bottomStrip() { return noStrips ? 0 : ui.dp(40); }
+        /** 0.23-beta.8: the mini touchpad: slim scroll strips that fit inside it, below its style icons. */
+        boolean compact;
+        private float strip() { return compact ? ui.dp(30) : ui.dp(46); }
+        private float bottomStrip() { return compact ? ui.dp(26) : ui.dp(40); }
+        private float stripTop() { return compact ? ui.dp(44) : ui.dp(56); }
         private float stripLeft() { return leftHanded ? 0 : getWidth() - strip(); }
         private boolean inVertical(float x, float y) { return x >= stripLeft() && x <= stripLeft() + strip() && y < getHeight() - bottomStrip(); }
         private boolean inSideways(float x, float y) { return y >= getHeight() - bottomStrip(); }
@@ -417,12 +433,16 @@ final class Views {
 
         @Override protected void onDraw(Canvas c) {
             float w = getWidth(), ht = getHeight(), s = strip(), b = bottomStrip();
-            if (!noStrips) {   // 0.23-beta.7: the mini pad is a clean surface
-                // The scroll strips, each marked with a faint line and a few dots.
-                float lx = leftHanded ? s : w - s;
-                c.drawLine(lx, ui.dp(56), lx, ht - b - ui.dp(10), line);
-                c.drawLine(ui.dp(18), ht - b, w - ui.dp(18), ht - b, line);
-                float cx = leftHanded ? s / 2 : w - s / 2, mid = (ui.dp(56) + ht - b) / 2;
+            // The scroll strips, each marked with a faint line and small arrows (slimmer on the mini pad, all inside it).
+            float lx = leftHanded ? s : w - s, top = stripTop();
+            c.drawLine(lx, top, lx, ht - b - ui.dp(compact ? 4 : 10), line);
+            c.drawLine(ui.dp(compact ? 10 : 18), ht - b, w - ui.dp(compact ? 10 : 18), ht - b, line);
+            float cx = leftHanded ? s / 2 : w - s / 2, mid = (top + ht - b) / 2;
+            if (compact) {
+                c.drawText("▲", cx, mid - ui.dp(2), label);
+                c.drawText("▼", cx, mid + ui.dp(12), label);
+                c.drawText("◀  ▶", w / 2, ht - b / 2 + ui.dp(4), label);
+            } else {
                 c.drawText("▲", cx, mid - ui.dp(14), label);
                 c.drawText("▼", cx, mid + ui.dp(22), label);
                 c.drawText("◀  scroll  ▶", w / 2, ht - b / 2 + ui.dp(4), label);
@@ -432,11 +452,8 @@ final class Views {
                 c.drawCircle(fingerX, fingerY, ui.dp(22), fill);
                 c.drawCircle(fingerX, fingerY, ui.dp(holding ? 36 : 32), ring);
             }
-            if (!hint.isEmpty()) {
-                String[] lines = hint.split("\n");
-                float y = ht - b - ui.dp(noStrips ? 12 : 18) - (lines.length - 1) * ui.dp(17);
-                for (String l : lines) { c.drawText(l, (leftHanded ? w + s : w - s) / 2f, y, hintPaint); y += ui.dp(17); }
-            }
+            // The hint between the strips, above the bottom one.
+            drawHint(c, hint, leftHanded ? s : 0, leftHanded ? w : w - s, ht - b - ui.dp(compact ? 8 : 18), hintPaint, ui);
         }
     }
 
