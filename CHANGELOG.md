@@ -1,5 +1,35 @@
 # Tizen Remote: changes
 
+## 0.23-beta.6 (1 December 2026)
+
+With Nuvio build `NuvioTV-Tizen-1.5.2-titles-tracks-click-2.wgt`. Untested on the TV.
+
+- Compact: source tray 52 (tiles 40), tabs 40, Playing's pause 84, Subtitles/Audio 48, skip box about 80 (skip
+  buttons 40), Show/Hide and OK/Skip intro 42, volume bar 46 (mute 32 in a 40 touch area), Keyboard/Home/Back 48
+  with the icon beside the word.
+- Mini touchpad above the volume bar: on Playing (it fills the space left) and on Apps (110, under the scrolling
+  list), and under the open More buttons sheet (100, between the Close pill and the volume). One finger, the same
+  touch engine as the Remote pad in the current style (Mouse and Point fall back to the touchpad until the
+  Bluetooth mouse is connected), and in its corner the four style icons, which change the style everywhere.
+  Settings > Mini touchpad turns it off. The More buttons sheet is shorter (keys 44, numbers 30, colour keys in a
+  40 touch row).
+- Point mode, like a laser pointer: the gyroscope read against gravity (turning left and right is around the real
+  vertical however the phone is tilted or held), a fixed angle across the screen (30°, or what Settings > Calibrate
+  pointing measures), a mild boost only for fast flicks, the 1€ filter against the hand's tremor, the sensors on
+  a thread of their own at the phone's fastest rate. Settings: Point sensitivity (60 to 150%) and Recentre on touch
+  (off by default). Shake to recentre stays.
+- Edge scroll only scrolls up and down; it never sends Left/Right arrows (they opened Nuvio's side menu). Two-finger
+  scrolling sends a sideways arrow only when the movement is at least twice as much sideways as up-down. A held
+  key's release from the touchpad is queued too.
+- Hide sends Yellow when Nuvio is on the TV (our build hides its controls on Yellow, only if they're showing).
+- Continue on: with Nuvio as the app before Home, Nuvio's own Continue Watching through the link: CONTINUE WATCHING ·
+  NUVIO, the title, "S2 · E4 · 23 min left", a thin progress bar and the poster. A tap plays it (Nuvio opens first
+  if it isn't on the TV, and the remote waits up to 12 s for its link). The last item is kept, so the card shows
+  even with Nuvio closed; without the link it's the app card as before.
+- Staying connected: while Remote mode is on, the remote runs as a foreground service (the controls notification),
+  so the TV connection and the Bluetooth mouse stay up with another app in front. It lets go after Settings > Remote
+  mode > Stay connected (15 min to 2 hours, 1 hour by default), when Remote mode goes off, or when the TV turns off.
+
 ## 0.23-beta.5 (1 December 2026)
 
 Fixes for the pointer clicking and moving by itself (beta.4 test, with the -click Nuvio build).

@@ -757,7 +757,16 @@ final class Tv {
      * waits 5 s for {"t":"pong",…}. done(null, the pong) or done(the reason it failed, null); every step is logged.
      */
     void nuvioLinkTest(java.util.function.BiConsumer<String, JSONObject> done) {
+        try { nuvioAsk(new JSONObject().put("t", "ping"), "pong", 5000, done); } catch (Exception e) { done.accept("Link test failed: " + e, null); }
+    }
+
+    /**
+     * 0.23-beta.6: one request to our Nuvio build over the channel ({"t":"cw"}, {"t":"play",…}, {"t":"ping"}) and its
+     * answer (the reply whose "t" is replyT), or why there was none; on the main thread.
+     */
+    void nuvioAsk(JSONObject request, String replyT, int waitMs, java.util.function.BiConsumer<String, JSONObject> done) {
         String h = host();
+        String what = request.optString("t");
         side.execute(() -> {
             String why = null;
             JSONObject pong = null;
@@ -780,7 +789,7 @@ final class Tv {
                 why = "Can't connect to the TV's channel (" + fail.trim() + ")";
             } else {
                 try {
-                    long end = System.currentTimeMillis() + 5000;
+                    long end = System.currentTimeMillis() + waitMs;
                     boolean greeted = false, sent = false;
                     while (why == null && pong == null) {
                         long left = end - System.currentTimeMillis();
@@ -789,7 +798,7 @@ final class Tv {
                             // No greeting yet: ping anyway (some firmware greets late or not at all).
                             sent = true;
                         } else if (m == null) {
-                            why = greeted ? "No reply from Nuvio within 5 s (is our Nuvio build open on the TV?)"
+                            why = greeted ? "No reply from Nuvio within " + waitMs / 1000 + " s (is our Nuvio build open on the TV?)"
                                     : "The TV opened the channel but said nothing within 5 s";
                             break;
                         } else if (m.length() == 0) {
@@ -806,16 +815,16 @@ final class Tv {
                                 Object d = m.opt("data");
                                 JSONObject data = d instanceof JSONObject ? (JSONObject) d : null;
                                 if (d instanceof String) { try { data = new JSONObject((String) d); } catch (Exception ignored) {} }
-                                if (data != null && "pong".equals(data.optString("t"))) { pong = data; break; }
+                                if (data != null && replyT.equals(data.optString("t"))) { pong = data; break; }
                                 continue;
                             } else continue;
                         }
                         if (sent && (greeted || m == null)) {
                             JSONObject msg = new JSONObject().put("method", "ms.channel.emit").put("params",
-                                    new JSONObject().put("event", "nuvio").put("data", new JSONObject().put("t", "ping").toString()).put("to", "broadcast"));
-                            log("Nuvio link: ping sent");
-                            if (!w.send(msg.toString())) { why = "The channel closed before the ping went out"; break; }
-                            end = System.currentTimeMillis() + 5000;
+                                    new JSONObject().put("event", "nuvio").put("data", request.toString()).put("to", "broadcast"));
+                            log("Nuvio link: " + what + " sent");
+                            if (!w.send(msg.toString())) { why = "The channel closed before the " + what + " went out"; break; }
+                            end = System.currentTimeMillis() + waitMs;
                             greeted = true;
                         }
                     }
@@ -825,7 +834,8 @@ final class Tv {
                     w.close();
                 }
             }
-            log("Nuvio link: " + (pong != null ? "works: " + pong : why));
+            String said = pong == null ? "" : pong.toString();
+            log("Nuvio link: " + what + " " + (pong != null ? "answered: " + (said.length() > 200 ? said.substring(0, 200) + "…" : said) : why));
             String r = why;
             JSONObject p = pong;
             main.post(() -> done.accept(r, p));

@@ -125,6 +125,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** Builds (or rebuilds, after a theme change) the whole screen. */
     private void build() {
         moreSheet = null;   // 0.23: the sheet belongs to the old pad
+        miniPads.clear();
+        sheetMini = null;
         ui = new Ui(this, prefs);
         setTheme(ui.dark ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
         Window w = getWindow();
@@ -148,12 +150,13 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         // 1.14: the apps in a tray of their own, set apart from the remote below (tabs and pad) by colour and space.
         LinearLayout tray = ui.column();
         tray.setBackground(ui.outlined(ui.tray, 22, ui.line));
-        tray.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
+        // 0.23-beta.6: compact: the tray 52 (tiles 40), the tabs 40.
+        tray.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6));
         quickRow = ui.row();
-        tray.addView(quickRow, new LinearLayout.LayoutParams(-1, ui.dp(52)));
-        main.addView(tray, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 12, 0, 0));
+        tray.addView(quickRow, new LinearLayout.LayoutParams(-1, ui.dp(40)));
+        main.addView(tray, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 10, 0, 0));
         tabsBar = tabs();
-        main.addView(tabsBar, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(50)), 0, 16, 0, 0));
+        main.addView(tabsBar, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(40)), 0, 12, 0, 0));
 
         bannerBox = ui.row();
         bannerBox.setBackground(ui.round(ui.surface, 14));
@@ -180,8 +183,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
         // 0.23: one bottom bar for all three tabs: the volume, then Keyboard | Home | Back.
         volumeRowView = volumeRow();
-        main.addView(volumeRowView, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(56)), 0, 12, 0, 0));
-        main.addView(bottomBar(), ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(62)), 0, 10, 0, 0));
+        main.addView(volumeRowView, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(46)), 0, 10, 0, 0));
+        main.addView(bottomBar(), ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(48)), 0, 8, 0, 0));
 
         setContentView(root);
         showTab(prefs.tab());
@@ -281,14 +284,14 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private View tabs() {
         LinearLayout r = ui.row();
         r.setBackground(ui.round(ui.surface, 16));
-        r.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(4));
+        r.setPadding(ui.dp(4), ui.dp(3), ui.dp(4), ui.dp(3));
         String[][] t = {{"remote", "Remote", Icons.REMOTE}, {"playing", "Playing", Icons.PLAY}, {"apps", "Apps", Icons.APPS}};
         for (int i = 0; i < 3; i++) {
             LinearLayout cell = ui.row();
             cell.setGravity(Gravity.CENTER);
             ImageView ic = new ImageView(this);
-            cell.addView(ic, new LinearLayout.LayoutParams(ui.dp(17), ui.dp(17)));
-            TextView v = ui.text(t[i][1], 14, ui.text2, true);
+            cell.addView(ic, new LinearLayout.LayoutParams(ui.dp(16), ui.dp(16)));
+            TextView v = ui.text(t[i][1], 13, ui.text2, true);
             v.setPadding(ui.dp(7), 0, 0, 0);
             cell.addView(v);
             final String id = t[i][0];
@@ -358,29 +361,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         mousePad.holdNothing = prefs.holdNothing();
         padHolder.addView(mousePad, new FrameLayout.LayoutParams(-1, -1));
         padHolder.addView(mouseCover(), new FrameLayout.LayoutParams(-1, -1));
-        padModes = ui.row();
-        padModes.setBackground(ui.round(ui.dark ? 0xFF2A2A30 : 0xFFE9E9EE, 12));
-        padModes.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
-        String[][] modes = {{"touchpad", Icons.TOUCHPAD, "Touchpad"}, {"arrows", Icons.DPAD, "Arrows"}, {"mouse", Icons.MOUSE, "Mouse"}, {"point", Icons.PHONE, "Point: move the phone"}};
-        for (String[] m : modes) {
-            FrameLayout b = new FrameLayout(this);
-            ImageView i = ui.icon(m[1], ui.text2, false, 16);
-            b.addView(i, new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
-            b.setTag(m[0]);
-            b.setContentDescription(m[2]);
-            b.setOnClickListener(v -> {
-                if ("point".equals(m[0]) && (sensors == null || sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE) == null)) {
-                    toast("This phone has no gyroscope, so it can't point");
-                    return;
-                }
-                prefs.padMode(m[0]);
-                manualFor = autoApp;   // a pick by hand holds until the TV changes app
-                applyPadMode();
-                tick();
-                if (Prefs.pointer(m[0]) && !btPermitted()) askBluetooth();
-            });
-            padModes.addView(b, new LinearLayout.LayoutParams(ui.dp(36), ui.dp(30)));
-        }
+        padModes = styleSwitch(30);
         padHolder.addView(padModes, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
         FrameLayout.LayoutParams ml = (FrameLayout.LayoutParams) padModes.getLayoutParams();
         ml.gravity = Gravity.TOP | (prefs.leftHanded() ? Gravity.START : Gravity.END);
@@ -408,6 +389,12 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         pillRow.setGravity(Gravity.CENTER);
         pillRow.addView(moreButton, new LinearLayout.LayoutParams(-2, ui.dp(36)));
         p.addView(pillRow, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(36)), 0, 10, 0, 0));
+        // 0.23-beta.6: while More buttons is open, a mini touchpad stays between the Close pill and the volume bar.
+        if (prefs.miniPad()) {
+            sheetMini = new MiniPad();
+            sheetMini.setVisibility(View.GONE);
+            p.addView(sheetMini, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(100)), 0, 10, 0, 0));
+        }
         applyPadMode();
         return p;
     }
@@ -415,15 +402,29 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** 0.23: Keyboard | Home | Back under every tab: Back under a right thumb; the left-handed setting flips the row. */
     private View bottomBar() {
         LinearLayout bottom = ui.row();
-        LinearLayout back = ui.button(Icons.BACK, "Back", ui.surface, ui.text);
+        LinearLayout back = barButton(Icons.BACK, "Back");
         back.setOnClickListener(v -> { send("KEY_RETURN"); tick(); });
-        LinearLayout kb = ui.button(Icons.KEYBOARD, "Keyboard", ui.surface, ui.text);
+        LinearLayout kb = barButton(Icons.KEYBOARD, "Keyboard");
         kb.setOnClickListener(v -> showKeyboard("", false));
         boolean left = prefs.leftHanded();
         bottom.addView(left ? back : kb, Ui.weight(1, -1));
         bottom.addView(homeButton(), ui.margins(Ui.weight(1.3f, -1), 10, 0, 10, 0));
         bottom.addView(left ? kb : back, Ui.weight(1, -1));
         return bottom;
+    }
+
+    /** 0.23-beta.6: a bottom-bar button, 48 tall: the icon beside its word. */
+    private LinearLayout barButton(String svg, String label) {
+        LinearLayout b = ui.row();
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(ui.pressable(ui.surface, 16));
+        b.addView(ui.icon(svg, ui.text, false, 20));
+        TextView t = ui.text(label, 13, ui.text2, true);
+        t.setPadding(ui.dp(7), 0, 0, 0);
+        b.addView(t);
+        b.setClickable(true);
+        b.setContentDescription(label);
+        return b;
     }
 
     // MARK: - 0.23: More buttons (a pill on the pad, and the sheet it opens over the pad)
@@ -521,7 +522,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         // Source, Guide, Info, Menu
         LinearLayout top = ui.row();
         String[][] t = {{"Source", Icons.SOURCE, "KEY_SOURCE"}, {"Guide", Icons.GUIDE, "KEY_GUIDE"}, {"Info", Icons.INFO, "KEY_INFO"}, {"Menu", Icons.MENU, "KEY_MENU"}};
-        for (int i = 0; i < t.length; i++) top.addView(sheetKey(t[i][0], t[i][1], t[i][2], 18), ui.margins(Ui.weight(1, ui.dp(58)), i == 0 ? 0 : 8, 0, 0, 0));
+        for (int i = 0; i < t.length; i++) top.addView(sheetKey(t[i][0], t[i][1], t[i][2], 18), ui.margins(Ui.weight(1, ui.dp(44)), i == 0 ? 0 : 8, 0, 0, 0));
         c.addView(top);
 
         // CH capsule | numbers | List, Mute, Exit
@@ -537,7 +538,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         ch.addView(chl, new LinearLayout.LayoutParams(-1, -2));
         View chDown = sheetIcon(Icons.DOWN, "KEY_CHDOWN", "Channel down");
         ch.addView(chDown, new LinearLayout.LayoutParams(-1, 0, 1));
-        mid.addView(ch, new LinearLayout.LayoutParams(ui.dp(52), ui.dp(4 * 44 + 3 * 6)));
+        mid.addView(ch, new LinearLayout.LayoutParams(ui.dp(52), ui.dp(4 * 30 + 3 * 6)));
         LinearLayout nums = ui.column();
         String[][] n = {{"1", "KEY_1"}, {"2", "KEY_2"}, {"3", "KEY_3"}, {"4", "KEY_4"}, {"5", "KEY_5"}, {"6", "KEY_6"},
                 {"7", "KEY_7"}, {"8", "KEY_8"}, {"9", "KEY_9"}, {"PRE-CH", "KEY_PRECH"}, {"0", "KEY_0"}, {"TTX", "KEY_TTX_MIX"}};
@@ -545,15 +546,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             LinearLayout rr = ui.row();
             for (int col = 0; col < 3; col++) {
                 String[] k = n[row * 3 + col];
-                rr.addView(sheetKey(k[0], null, k[1], k[0].length() > 1 ? 11 : 17), ui.margins(Ui.weight(1, ui.dp(44)), col == 0 ? 0 : 6, 0, 0, 0));
+                rr.addView(sheetKey(k[0], null, k[1], k[0].length() > 1 ? 10 : 15), ui.margins(Ui.weight(1, ui.dp(30)), col == 0 ? 0 : 6, 0, 0, 0));
             }
-            nums.addView(rr, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(44)), 0, row == 0 ? 0 : 6, 0, 0));
+            nums.addView(rr, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(30)), 0, row == 0 ? 0 : 6, 0, 0));
         }
         mid.addView(nums, ui.margins(new LinearLayout.LayoutParams(0, -2, 1), 8, 0, 8, 0));
         LinearLayout side = ui.column();
         String[][] s = {{"List", Icons.LIST, "KEY_CH_LIST"}, {"Mute", Icons.MUTE, "KEY_MUTE"}, {"Exit", Icons.EXIT, "KEY_EXIT"}};
         for (int i = 0; i < s.length; i++) side.addView(sheetKey(s[i][0], s[i][1], s[i][2], 11), ui.margins(new LinearLayout.LayoutParams(-1, 0, 1), 0, i == 0 ? 0 : 6, 0, 0));
-        mid.addView(side, new LinearLayout.LayoutParams(ui.dp(58), ui.dp(4 * 44 + 3 * 6)));
+        mid.addView(side, new LinearLayout.LayoutParams(ui.dp(58), ui.dp(4 * 30 + 3 * 6)));
         c.addView(mid, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 12, 0, 0));
 
         // The colour keys
@@ -563,14 +564,14 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         String[] cn = {"Red", "Green", "Yellow", "Blue"};
         for (int i = 0; i < 4; i++) {
             View pill = new View(this);
-            pill.setBackground(ui.pressable(col[i][0], 8));
+            pill.setBackground(new android.graphics.drawable.InsetDrawable(ui.pressable(col[i][0], 8), 0, ui.dp(12), 0, ui.dp(12)));
             pill.setClickable(true);
             pill.setContentDescription(cn[i]);
             String key = ck[i];
             pill.setOnClickListener(v -> { send(key); tick(); });
-            colours.addView(pill, ui.margins(Ui.weight(1, ui.dp(16)), i == 0 ? 0 : 8, 0, 0, 0));
+            colours.addView(pill, ui.margins(Ui.weight(1, ui.dp(40)), i == 0 ? 0 : 8, 0, 0, 0));
         }
-        c.addView(colours, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(16)), 4, 14, 4, 0));
+        c.addView(colours, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(40)), 4, 2, 4, 0));
 
         // Subtitles | Stop | Play | Pause
         LinearLayout seg = ui.row();
@@ -614,6 +615,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         moreSheet = sheet;
         padHolder.addView(sheet, new FrameLayout.LayoutParams(-1, -1));
         updateMorePill(moreButton, true);
+        if (sheetMini != null) { sheetMini.setVisibility(View.VISIBLE); sheetMini.apply(); }
         sheet.setTranslationY(ui.dp(400));
         sheet.animate().translationY(0).setDuration(220).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
     }
@@ -626,6 +628,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             if (s.getParent() != null) ((ViewGroup) s.getParent()).removeView(s);
         }).start();
         if (moreButton != null) updateMorePill(moreButton, false);
+        if (sheetMini != null) sheetMini.setVisibility(View.GONE);
     }
 
     /** A rounded-square key on the sheet: an icon over a small label, or a label alone (the numbers). */
@@ -676,12 +679,12 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             public void stage(int n) { tick(); tv.key("KEY_HOME"); toast("Samsung's home"); }
             public void released(int stage) {}
         });
-        home.setBackground(ui.pressable(ui.accent, 20));
-        LinearLayout inner = ui.column();
+        home.setBackground(ui.pressable(ui.accent, 16));
+        LinearLayout inner = ui.row();
         inner.setGravity(Gravity.CENTER);
-        inner.addView(ui.icon(Icons.HOME, Color.WHITE, false, 24));
-        TextView t = ui.text("Home", 12, Color.WHITE, true);
-        t.setPadding(0, ui.dp(4), 0, 0);
+        inner.addView(ui.icon(Icons.HOME, Color.WHITE, false, 20));
+        TextView t = ui.text("Home", 13, Color.WHITE, true);
+        t.setPadding(ui.dp(7), 0, 0, 0);
         inner.addView(t, new LinearLayout.LayoutParams(-2, -2));
         home.addView(inner, new FrameLayout.LayoutParams(-1, -1));
         home.setContentDescription("Home: Free My TV. Hold for Samsung's home");
@@ -689,6 +692,92 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     }
 
     private TextView invertButton;
+
+    /** The four pad styles as a small segmented switch (the pad's, and each mini touchpad's); a pick applies everywhere. */
+    private LinearLayout styleSwitch(int heightDp) {
+        LinearLayout sw = ui.row();
+        sw.setBackground(ui.round(ui.dark ? 0xFF2A2A30 : 0xFFE9E9EE, 12));
+        sw.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
+        String[][] modes = {{"touchpad", Icons.TOUCHPAD, "Touchpad"}, {"arrows", Icons.DPAD, "Arrows"}, {"mouse", Icons.MOUSE, "Mouse"}, {"point", Icons.PHONE, "Point: move the phone"}};
+        for (String[] m : modes) {
+            FrameLayout b = new FrameLayout(this);
+            ImageView i = ui.icon(m[1], ui.text2, false, 16);
+            b.addView(i, new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
+            b.setTag(m[0]);
+            b.setContentDescription(m[2]);
+            b.setOnClickListener(v -> {
+                if ("point".equals(m[0]) && (sensors == null || sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE) == null)) {
+                    toast("This phone has no gyroscope, so it can't point");
+                    return;
+                }
+                prefs.padMode(m[0]);
+                manualFor = autoApp;   // a pick by hand holds until the TV changes app
+                applyPadMode();
+                tick();
+                if (Prefs.pointer(m[0]) && !btPermitted()) askBluetooth();
+            });
+            sw.addView(b, new LinearLayout.LayoutParams(ui.dp(36), ui.dp(heightDp)));
+        }
+        return sw;
+    }
+
+    private static void paintStyleSwitch(LinearLayout sw, String mode, Ui ui) {
+        for (int i = 0; i < sw.getChildCount(); i++) {
+            View b = sw.getChildAt(i);
+            boolean on = mode.equals(b.getTag());
+            b.setBackground(on ? ui.round(ui.dark ? 0xFF45454D : 0xFFFFFFFF, 9) : null);
+            ((Icons.IconDrawable) ((ImageView) ((FrameLayout) b).getChildAt(0)).getDrawable()).setColor(on ? ui.text : ui.text3);
+        }
+    }
+
+    // MARK: - 0.23-beta.6: the mini touchpad (Playing, Apps, under the open More buttons)
+
+    private final List<MiniPad> miniPads = new ArrayList<>();
+    private MiniPad sheetMini;
+
+    /**
+     * One finger: the same touch engine as the Remote pad, in the current style (Touchpad and Arrows: swipes as
+     * arrows, tap OK; Mouse and Point: the Bluetooth mouse, until it's connected the touchpad). Its corner switch
+     * changes the style everywhere.
+     */
+    private final class MiniPad extends FrameLayout {
+        final Views.Touchpad tp;
+        final Views.MousePad mp;
+        final LinearLayout modes;
+
+        MiniPad() {
+            super(MainActivity.this);
+            setBackground(ui.outlined(ui.pad, 20, ui.line));
+            setMinimumHeight(ui.dp(90));
+            tp = new Views.Touchpad(MainActivity.this, ui, MainActivity.this);
+            tp.speed = prefs.touchSpeed();
+            tp.hint = "";
+            mp = new Views.MousePad(MainActivity.this, ui, mouse);
+            mp.speed = prefs.mouseSpeed();
+            mp.leftHanded = prefs.leftHanded();
+            mp.holdNothing = prefs.holdNothing();
+            mp.noStrips = true;
+            mp.hint = "";
+            addView(tp, new FrameLayout.LayoutParams(-1, -1));
+            addView(mp, new FrameLayout.LayoutParams(-1, -1));
+            modes = styleSwitch(34);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+            lp.setMargins(0, ui.dp(6), ui.dp(6), 0);
+            addView(modes, lp);
+            miniPads.add(this);
+            apply();
+        }
+
+        void apply() {
+            String m = prefs.padMode();
+            boolean mouseNow = Prefs.pointer(m) && hid.connected();
+            tp.setVisibility(mouseNow ? View.GONE : View.VISIBLE);
+            mp.setVisibility(mouseNow ? View.VISIBLE : View.GONE);
+            mp.point = "point".equals(m);
+            mp.holdNothing = prefs.holdNothing();
+            paintStyleSwitch(modes, m, ui);
+        }
+    }
 
     private void updateInvertButton() {
         if (invertButton == null) return;
@@ -716,15 +805,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (volumeRowView != null) {
             // The pad reaches further down in Mouse mode.
             ViewGroup.LayoutParams lp = volumeRowView.getLayoutParams();
-            if (lp != null) { lp.height = ui.dp(isMouse ? 48 : 56); volumeRowView.setLayoutParams(lp); }
+            if (lp != null) { lp.height = ui.dp(46); volumeRowView.setLayoutParams(lp); }
         }
         updateMouseCover();
-        for (int i = 0; i < padModes.getChildCount(); i++) {
-            View b = padModes.getChildAt(i);
-            boolean on = m.equals(b.getTag());
-            b.setBackground(on ? ui.round(ui.dark ? 0xFF45454D : 0xFFFFFFFF, 9) : null);
-            ((Icons.IconDrawable) ((ImageView) ((FrameLayout) b).getChildAt(0)).getDrawable()).setColor(on ? ui.text : ui.text3);
-        }
+        paintStyleSwitch(padModes, m, ui);
+        for (MiniPad mini : miniPads) mini.apply();
     }
 
     private View volumeRow() {
@@ -738,15 +823,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         muteButton.addView(muteIcon, new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
         muteButton.setClickable(true);
         muteButton.setOnClickListener(v -> toggleMute());
-        r.addView(muteButton, ui.margins(sq(40), 2, 0, 0, 0));
+        r.addView(muteButton, ui.margins(sq(40), 0, 0, 0, 0));
         updateMuteIcon();
         View divider = new View(this);
         divider.setBackgroundColor(ui.line);
-        r.addView(divider, ui.margins(new LinearLayout.LayoutParams(ui.dp(1), ui.dp(26)), 10, 0, 6, 0));
+        r.addView(divider, ui.margins(new LinearLayout.LayoutParams(ui.dp(1), ui.dp(24)), 8, 0, 4, 0));
         FrameLayout down = circleFlat(Icons.MINUS);
         down.setContentDescription("Volume down");
         down.setOnClickListener(v -> { if (!tv.connected()) { notSent(); return; } stepVolume(-1); tick(); });
-        r.addView(down, sq(44));
+        r.addView(down, sq(40));
         FrameLayout mid = new FrameLayout(this);
         volumeBar = new Views.VolumeBar(this, ui, level -> {
             tv.setVolume(level);
@@ -764,7 +849,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         FrameLayout up = circleFlat(Icons.PLUS);
         up.setContentDescription("Volume up");
         up.setOnClickListener(v -> { if (!tv.connected()) { notSent(); return; } stepVolume(1); tick(); });
-        r.addView(up, sq(44));
+        r.addView(up, sq(40));
         return r;
     }
 
@@ -829,7 +914,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (muteButton == null) return;
         boolean m = Tv.muted;
         muteIcon.setImageDrawable(Icons.of(m ? Icons.MUTE : Icons.VOL_UP, m ? ui.danger : ui.text, false));
-        muteButton.setBackground(ui.pressable(m ? Ui.mix(ui.danger, ui.surface, 0.18f) : ui.surface2, 20));
+        // 0.23-beta.6: a 32 circle inside the 40 touch area.
+        muteButton.setBackground(new android.graphics.drawable.InsetDrawable(ui.pressable(m ? Ui.mix(ui.danger, ui.surface, 0.18f) : ui.surface2, 16), ui.dp(4)));
         muteButton.setContentDescription(m ? "Muted: tap to unmute" : "Mute");
     }
 
@@ -842,43 +928,43 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         LinearLayout big = ui.row();
         big.setGravity(Gravity.CENTER);
         subsButton = roundAction(Icons.SUBTITLES, "Subtitles", () -> trackButton(true));
-        big.addView(subsButton, sq(64));
+        big.addView(subsButton, sq(48));
         FrameLayout play = new FrameLayout(this);
-        play.setBackground(ui.pressable(ui.dark ? 0xFFF5F5F7 : 0xFF1C1C1E, 58));
-        playIcon = ui.icon(Icons.PAUSE, ui.dark ? 0xFF111111 : Color.WHITE, true, 42);
-        play.addView(playIcon, new FrameLayout.LayoutParams(ui.dp(42), ui.dp(42), Gravity.CENTER));
+        play.setBackground(ui.pressable(ui.dark ? 0xFFF5F5F7 : 0xFF1C1C1E, 42));
+        playIcon = ui.icon(Icons.PAUSE, ui.dark ? 0xFF111111 : Color.WHITE, true, 32);
+        play.addView(playIcon, new FrameLayout.LayoutParams(ui.dp(32), ui.dp(32), Gravity.CENTER));
         play.setClickable(true);
         play.setContentDescription("Pause or play");
         play.setOnClickListener(v -> playPause());
-        big.addView(play, ui.margins(sq(116), 26, 0, 26, 0));
+        big.addView(play, ui.margins(sq(84), 22, 0, 22, 0));
         audioButton = roundAction(Icons.AUDIO, "Audio", () -> trackButton(false));
-        big.addView(audioButton, sq(64));
-        p.addView(big, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 18, 0, 0));
+        big.addView(audioButton, sq(48));
+        p.addView(big, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 12, 0, 0));
         LinearLayout labels = ui.row();
         labels.setGravity(Gravity.CENTER);
         TextView ls = ui.text("Subtitles", 11, ui.text3, true), la = ui.text("Audio", 11, ui.text3, true);
         subsLabel = ls; audioLabel = la;
         ls.setGravity(Gravity.CENTER); la.setGravity(Gravity.CENTER);
-        labels.addView(ls, new LinearLayout.LayoutParams(ui.dp(64), -2));
-        labels.addView(new View(this), new LinearLayout.LayoutParams(ui.dp(116 + 52), 1));
-        labels.addView(la, new LinearLayout.LayoutParams(ui.dp(64), -2));
-        p.addView(labels, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 6, 0, 0));
+        labels.addView(ls, new LinearLayout.LayoutParams(ui.dp(48 + 16), -2));
+        labels.addView(new View(this), new LinearLayout.LayoutParams(ui.dp(84 + 44 - 16), 1));
+        labels.addView(la, new LinearLayout.LayoutParams(ui.dp(48 + 16), -2));
+        p.addView(labels, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 4, 0, 0));
 
         // The skip box: rewind and forward (tap or hold), and the slider between them (drag the dot further).
         LinearLayout box = ui.column();
-        box.setBackground(ui.outlined(ui.pad, 24, ui.line));
-        box.setPadding(ui.dp(12), ui.dp(14), ui.dp(12), ui.dp(12));
+        box.setBackground(ui.outlined(ui.pad, 20, ui.line));
+        box.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(8));
         LinearLayout row = ui.row();
-        row.addView(skipButton(Icons.REWIND, "Skip back", "KEY_LEFT"), sq(56));
+        row.addView(skipButton(Icons.REWIND, "Skip back", "KEY_LEFT"), sq(40));
         Views.Scrub scrub = new Views.Scrub(this, ui, this);
-        row.addView(scrub, ui.margins(new LinearLayout.LayoutParams(0, ui.dp(56), 1), 10, 0, 10, 0));
-        row.addView(skipButton(Icons.FORWARD, "Skip forward", "KEY_RIGHT"), sq(56));
+        row.addView(scrub, ui.margins(new LinearLayout.LayoutParams(0, ui.dp(40), 1), 8, 0, 8, 0));
+        row.addView(skipButton(Icons.FORWARD, "Skip forward", "KEY_RIGHT"), sq(40));
         box.addView(row);
-        TextView how = ui.text("Tap << or >> to skip · Drag the dot to skip further", 12, ui.text3, false);
+        TextView how = ui.text("Tap << or >> to skip · Drag the dot to skip further", 11, ui.text3, false);
         how.setGravity(Gravity.CENTER);
-        box.addView(how, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 12, 0, 0));
+        box.addView(how, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 6, 0, 0));
         skipBox = box;
-        p.addView(box, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 22, 0, 0));
+        p.addView(box, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 14, 0, 0));
 
         // 0.23-beta.2: Show | Hide, compact: Show opens the player's controls (the same key as before) and reads
         // Hide for 5 s, as most players hide them by themselves. The remote can't see whether they're showing, and no
@@ -895,13 +981,19 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         showButton.setClickable(true);
         showButton.setOnClickListener(v -> {
             tick();
-            if (controlsShown) { setControlsShown(false); return; }
+            if (controlsShown) {
+                // 0.23-beta.6: our Nuvio build hides its controls on Yellow (only if they're showing); elsewhere
+                // nothing safe hides them, so Hide just sets the word back.
+                if (NUVIO.equals(nowOnTv) && tv.connected()) tv.key("KEY_YELLOW");
+                setControlsShown(false);
+                return;
+            }
             if (!tv.connected()) { notSent(); return; }
             tv.key("KEY_UP");
             setControlsShown(true);
         });
         setControlsShown(false);
-        opts.addView(showButton, Ui.weight(0.8f, ui.dp(56)));
+        opts.addView(showButton, Ui.weight(0.8f, ui.dp(42)));
         LinearLayout ok = ui.row();
         ok.setGravity(Gravity.CENTER);
         ok.setBackground(ui.pressable(ui.surface, 20));
@@ -912,9 +1004,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         ok.setClickable(true);
         ok.setContentDescription("OK or skip intro");
         ok.setOnClickListener(v -> { send("KEY_ENTER"); tick(); });
-        opts.addView(ok, ui.margins(Ui.weight(1.2f, ui.dp(56)), 10, 0, 0, 0));
-        p.addView(opts, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(56)), 0, 14, 0, 0));
+        opts.addView(ok, ui.margins(Ui.weight(1.2f, ui.dp(42)), 10, 0, 0, 0));
+        p.addView(opts, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(42)), 0, 12, 0, 0));
         updatePlayingButtons();
+        // 0.23-beta.6: the mini touchpad fills the space left above the volume bar.
+        if (prefs.miniPad()) p.addView(new MiniPad(), ui.margins(new LinearLayout.LayoutParams(-1, 0, 1), 0, 12, 0, 0));
         return p;
     }
 
@@ -968,8 +1062,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** A round button that runs something (Subtitles, Audio). */
     private View roundAction(String svg, String label, Runnable run) {
         FrameLayout f = new FrameLayout(this);
-        f.setBackground(ui.pressable(ui.surface, 32));
-        f.addView(ui.icon(svg, ui.text, false, 24), new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
+        f.setBackground(ui.pressable(ui.surface, 24));
+        f.addView(ui.icon(svg, ui.text, false, 20), new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
         f.setClickable(true);
         f.setContentDescription(label);
         f.setOnClickListener(v -> run.run());
@@ -981,8 +1075,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** 0.23: round, no numbers: a tap skips once, holding repeats. */
     private View skipButton(String svg, String label, String key) {
         FrameLayout b = new FrameLayout(this);
-        b.setBackground(ui.pressable(ui.surface2, 28));
-        b.addView(ui.icon(svg, ui.text, false, 24), new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
+        b.setBackground(ui.pressable(ui.surface2, 20));
+        b.addView(ui.icon(svg, ui.text, false, 20), new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
         b.setClickable(true);
         b.setContentDescription(label);
         Runnable[] rep = new Runnable[1];
@@ -1055,7 +1149,12 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         s.addView(p);
         appsScroll = s;
         LinearLayout wrap = ui.column();
-        wrap.addView(s, new LinearLayout.LayoutParams(-1, -1));
+        if (prefs.miniPad()) {
+            wrap.addView(s, new LinearLayout.LayoutParams(-1, 0, 1));
+            wrap.addView(new MiniPad(), ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(110)), 0, 10, 0, 0));
+        } else {
+            wrap.addView(s, new LinearLayout.LayoutParams(-1, -1));
+        }
         return wrap;
     }
 
@@ -1119,7 +1218,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         String last = prefs.lastApp();
         if (last.isEmpty()) for (String e : prefs.recent()) if (!idOf(e).startsWith("input:")) { last = e; break; }
         continueBox.removeAllViews();
-        continueBox.addView(continueCard(last), new FrameLayout.LayoutParams(-1, ui.dp(96)));
+        // 0.23-beta.6: with Nuvio the app before Home, its own Continue Watching (through the link), when there is one.
+        org.json.JSONObject cw = NUVIO.equals(idOf(last)) ? cachedNuvioCw() : null;
+        continueBox.addView(cw != null ? nuvioCard(cw) : continueCard(last), new FrameLayout.LayoutParams(-1, ui.dp(cw != null ? 104 : 96)));
+        if (NUVIO.equals(idOf(last))) askNuvioCw();
 
         // Recent: up to 4 small pills, not counting the Continue app.
         recentRow.removeAllViews();
@@ -1202,6 +1304,151 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         card.setContentDescription("Continue on " + name);
         card.setOnClickListener(v -> { tick(); open(entry); });
         return card;
+    }
+
+    // MARK: - 0.23-beta.6: Nuvio's Continue Watching, through the link
+
+    private long cwAskedAt;
+
+    private org.json.JSONObject cachedNuvioCw() {
+        try { String j = prefs.nuvioCw(); return j.isEmpty() ? null : new org.json.JSONObject(j); } catch (Exception e) { return null; }
+    }
+
+    /** Asks our Nuvio build for its list (at most every 30 s, only while it can answer); the card follows. */
+    private void askNuvioCw() {
+        long now = SystemClockNow();
+        if (!tv.connected() || now - cwAskedAt < 30_000) return;
+        cwAskedAt = now;
+        try {
+            tv.nuvioAsk(new org.json.JSONObject().put("t", "cw"), "cw", 8000, (why, r) -> {
+                org.json.JSONArray items = r == null ? null : r.optJSONArray("items");
+                if (items == null) return;   // Nuvio isn't open, or an older build: the card stays as it was
+                org.json.JSONObject first = items.optJSONObject(0);
+                String was = prefs.nuvioCw();
+                prefs.nuvioCw(first == null ? "" : first.toString());
+                if (!was.equals(prefs.nuvioCw()) && "apps".equals(tab)) refreshTiles();
+            });
+        } catch (Exception ignored) {}
+    }
+
+    /** The card: CONTINUE WATCHING · NUVIO, the title, "S2 · E4 · 23 min left", a thin progress bar and the poster. */
+    private View nuvioCard(org.json.JSONObject it) {
+        FrameLayout card = new FrameLayout(this);
+        int base = ui.dark ? (ui.black ? 0xFF0E0E11 : 0xFF17171C) : ui.surface;
+        card.setBackground(ui.outlined(base, 22, ui.line));
+        card.setClipToOutline(true);
+        LinearLayout row = ui.row();
+        row.setPadding(ui.dp(10), ui.dp(10), ui.dp(12), ui.dp(10));
+        card.addView(row, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout poster = new FrameLayout(this);
+        poster.setBackground(ui.round(Ui.mix(ui.accent, base, 0.35f), 10));
+        ImageView pi = new ImageView(this);
+        pi.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        poster.addView(pi, new FrameLayout.LayoutParams(-1, -1));
+        roundClip(poster, 10);
+        row.addView(poster, new LinearLayout.LayoutParams(ui.dp(56), -1));
+        String url = it.optString("poster", "");
+        if (url.startsWith("https://")) loadPoster(url, bmp -> pi.setImageDrawable(new BitmapDrawable(getResources(), bmp)));
+        LinearLayout names = ui.column();
+        names.setPadding(ui.dp(12), 0, ui.dp(8), 0);
+        TextView k = ui.text("CONTINUE WATCHING · NUVIO", 10, ui.text3, true);
+        k.setLetterSpacing(0.08f);
+        names.addView(k);
+        String title = it.isNull("title") ? "" : it.optString("title", "");
+        TextView nm = ui.text(title.isEmpty() ? "Nuvio" : title, 17, ui.text, true);
+        nm.setSingleLine(true);
+        nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        nm.setPadding(0, ui.dp(4), 0, ui.dp(3));
+        names.addView(nm);
+        long pos = it.optLong("positionMs"), dur = it.optLong("durationMs");
+        List<String> bits = new ArrayList<>();
+        if (!it.isNull("season") && it.has("season")) bits.add("S" + it.optInt("season"));
+        if (!it.isNull("episode") && it.has("episode")) bits.add("E" + it.optInt("episode"));
+        if (dur > 0 && pos < dur) bits.add(Math.max(1, (dur - pos) / 60_000) + " min left");
+        TextView sub = ui.text(String.join(" · ", bits), 12, ui.text2, false);
+        sub.setSingleLine(true);
+        names.addView(sub);
+        if (dur > 0) {
+            FrameLayout bar = new FrameLayout(this);
+            bar.setBackground(ui.round(ui.surface2, 2));
+            View fill = new View(this);
+            fill.setBackground(ui.round(ui.accent, 2));
+            bar.addView(fill, new FrameLayout.LayoutParams(0, -1));
+            float f = Math.max(0f, Math.min(1f, pos / (float) dur));
+            bar.post(() -> { ViewGroup.LayoutParams lp = fill.getLayoutParams(); lp.width = Math.round(bar.getWidth() * f); fill.setLayoutParams(lp); });
+            names.addView(bar, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(3)), 0, 7, 0, 0));
+        }
+        row.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+        FrameLayout play = new FrameLayout(this);
+        play.setBackground(ui.round(ui.accent, 22));
+        play.addView(ui.icon(Icons.PLAY, Color.WHITE, true, 18), new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER));
+        row.addView(play, sq(44));
+        card.setForeground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(ui.dark ? 0x33FFFFFF : 0x22000000), null, ui.round(Color.WHITE, 22)));
+        card.setClickable(true);
+        card.setContentDescription("Continue watching " + title + " in Nuvio");
+        card.setOnClickListener(v -> { tick(); playInNuvio(it); });
+        return card;
+    }
+
+    /** Plays it: straight away when Nuvio is on the TV, else opens Nuvio and waits for its link (10 s at most). */
+    private void playInNuvio(org.json.JSONObject it) {
+        if (!tv.connected()) { notSent(); return; }
+        org.json.JSONObject req;
+        try {
+            req = new org.json.JSONObject().put("t", "play").put("id", it.optString("id"));
+            if (!it.isNull("season") && it.has("season")) req.put("season", it.optInt("season"));
+            if (!it.isNull("episode") && it.has("episode")) req.put("episode", it.optInt("episode"));
+        } catch (Exception e) { return; }
+        Runnable send = () -> tv.nuvioAsk(req, "play", 8000, (why, r) -> {
+            if (r != null && r.optBoolean("ok")) toast("Playing in Nuvio");
+            else if (r != null) toast("Nuvio couldn't find it in its Continue Watching");
+            else toast("Nuvio didn't answer: " + why);
+        });
+        if (NUVIO.equals(nowOnTv)) { send.run(); return; }
+        toast("Opening Nuvio…");
+        Actions.open(this, NUVIO + "|Nuvio", this::toast);
+        nowOnTv = NUVIO;
+        long until = SystemClockNow() + 12_000;
+        waitForNuvio(until, send);
+    }
+
+    private void waitForNuvio(long until, Runnable then) {
+        if (SystemClockNow() > until) { toast("Nuvio didn't come up in time: tap the card again"); return; }
+        try {
+            tv.nuvioAsk(new org.json.JSONObject().put("t", "ping"), "pong", 1500, (why, r) -> {
+                if (r != null) then.run();
+                else h.postDelayed(() -> waitForNuvio(until, then), 800);
+            });
+        } catch (Exception ignored) {}
+    }
+
+    /** A poster from the web (https only, 2 MB at most), kept for this run. */
+    private void loadPoster(String url, Tv.Callback<Bitmap> cb) {
+        Bitmap cached = icons.get(url);
+        if (cached != null) { cb.done(cached); return; }
+        new Thread(() -> {
+            Bitmap b = null;
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                c.setConnectTimeout(4000);
+                c.setReadTimeout(6000);
+                c.setInstanceFollowRedirects(true);
+                if (c.getResponseCode() == 200 && c.getContentLength() < 2_000_000) {
+                    try (java.io.InputStream in = c.getInputStream()) {
+                        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[16384];
+                        for (int n; (n = in.read(buf)) > 0 && out.size() < 2_000_000; ) out.write(buf, 0, n);
+                        BitmapFactory.Options o = new BitmapFactory.Options();
+                        o.inSampleSize = 2;
+                        b = BitmapFactory.decodeByteArray(out.toByteArray(), 0, out.size(), o);
+                    }
+                }
+                c.disconnect();
+            } catch (Exception ignored) {}
+            Bitmap got = b;
+            if (got != null) h.post(() -> { icons.put(url, got); cb.done(got); });
+        }, "poster").start();
     }
 
     /** A small dashed pill for a recently opened app or input: its mini icon and name. */
@@ -1757,6 +2004,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         hint(c, "The toggle at the top switches these on together.");
         toggle(c, "Back gesture", "The phone's back gesture presses Back on the TV", prefs.backGesture(), on -> prefs.set("backGesture", on));
         toggle(c, "Volume buttons", "The phone's buttons change the TV's volume", prefs.volumeKeys(), on -> prefs.set("volumeKeys", on));
+        pick(c, "Stay connected", "In the background, after leaving the app",
+                new String[]{"15 min", "30 min", "1 hour", "2 hours"}, new int[]{15, 30, 60, 120}, prefs.keepConnectedMin(),
+                v -> prefs.keepConnectedMin(v));
         pick(c, "Keep the screen on", "After the last touch",
                 new String[]{"Off", "5 min", "10 min", "30 min"}, new int[]{0, 5, 10, 30},
                 prefs.screenOn() ? prefs.screenMinutes() : 0, v -> {
@@ -1782,7 +2032,12 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         int[] speedValues = {1, 2, 3};
         pick(c, "Touchpad speed", null, speeds, speedValues, prefs.touchSpeed(), v -> { prefs.touchSpeed(v); touchpad.speed = v; });
         pick(c, "Mouse speed", null, speeds, speedValues, prefs.mouseSpeed(), v -> { prefs.mouseSpeed(v); mousePad.speed = v; });
-        pick(c, "Point speed", "Moving the phone", speeds, speedValues, prefs.pointSpeed(), v -> prefs.pointSpeed(v));
+        // 0.23-beta.6: Point mode turns a fixed angle into the screen's width (30°, or what calibration found).
+        action(c, "Calibrate pointing", "Point at the TV's left edge, then its right", Math.round(prefs.pointSpanDeg()) + "°", this::calibratePointing);
+        pick(c, "Point sensitivity", "After calibration", new String[]{"60%", "80%", "100%", "125%", "150%"},
+                new int[]{60, 80, 100, 125, 150}, prefs.pointSensitivity(), v -> prefs.pointSensitivity(v));
+        toggle(c, "Recentre on touch", "Point mode: the pointer starts in the middle", prefs.recentreOnTouch(), on -> prefs.set("recentreOnTouch", on));
+        toggle(c, "Mini touchpad", "Above the volume on Playing and Apps", prefs.miniPad(), on -> { prefs.set("miniPad", on); rebuildLook(); });
         pick(c, "Holding still", "On the mouse pad, 1 s (Mouse mode only)",
                 new String[]{"Holds OK", "Drags", "Nothing"}, new int[]{1, 0, 2},
                 prefs.holdNothing() ? 2 : prefs.mouseHoldOk() ? 1 : 0, v -> {
@@ -2063,6 +2318,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             ((Icons.IconDrawable) modeIcon.getDrawable()).setColor(on ? Color.WHITE : ui.text);
         }
         keepScreen(on && prefs.screenOn());
+        // 0.23-beta.6: Remote mode keeps the remote connected in the background (started while the app is on screen).
+        if (on && !tv.host().isEmpty() && isResumed) LinkService.start(this);
+        else if (!on) LinkService.stop(this);
     }
 
     private final Runnable screenTimeout = () -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -2701,6 +2959,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             case OFF:
                 bannerBox.setVisibility(View.GONE);
                 if (prefs.remoteMode()) { prefs.remoteMode(false); if (prefs.blackInRemoteMode()) h.post(this::build); else updateRemoteMode(); }
+                LinkService.stop(this);
                 break;
             default:
                 break;
@@ -2858,6 +3117,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     private void onHidState() {
         updateMouseCover();
+        for (MiniPad mini : miniPads) mini.apply();
         // A mouse app was already on the TV while the mouse wasn't connected yet.
         if (hid.connected() && prefs.autoMouse() && isMouseApp(autoApp) && !autoApp.equals(manualFor) && !Prefs.pointer(prefs.padMode())) {
             prefs.padMode(prefs.pointerKind());
@@ -3081,59 +3341,176 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     private SensorManager sensors;
     private boolean pointing;
+
+    // 0.23-beta.6: Point mode works like a laser pointer. The phone's gyroscope is read with gravity, so turning left
+    // or right means turning around the real vertical however the phone is tilted or rolled in the hand, and tilting
+    // its top up or down moves the pointer up or down. A fixed angle crosses the screen (30°, or what Calibrate
+    // pointing measured), with only a mild boost for fast flicks; the 1€ filter takes out the hand's tremor without
+    // slowing small moves. The sensors run on a thread of their own, as fast as the phone gives them.
+    private android.os.HandlerThread sensorThread;
+    private Handler sensorHandler;
+    private final float[] up = new float[3];
+    private volatile boolean haveUp;
     private long lastGyroAt;
-    private float gyroX, gyroZ, pointCarryX, pointCarryY, pointTravel;
+    private float pointCarryX, pointCarryY, countsPerRad = 3667f;
+    private final OneEuro fYaw = new OneEuro(), fPitch = new OneEuro();
+    /** While calibrating: the yaw turned so far, in degrees (nothing moves on the TV). */
+    private volatile boolean calibrating;
+    private volatile float calYawDeg;
+
+    private Handler sensorHandler() {
+        if (sensorHandler == null) {
+            sensorThread = new android.os.HandlerThread("point-sensors");
+            sensorThread.start();
+            sensorHandler = new Handler(sensorThread.getLooper());
+        }
+        return sensorHandler;
+    }
 
     private void setPointing(boolean on) {
         if (sensors == null) return;
-        Sensor g = sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
-        if (g == null) return;
         if (on && !pointing) {
+            if (!startPointSensors()) return;
             pointing = true;
-            lastGyroAt = 0; gyroX = gyroZ = 0; pointCarryX = pointCarryY = 0; pointTravel = 0;
-            sensors.registerListener(gyro, g, SensorManager.SENSOR_DELAY_GAME);
+            if (prefs.recentreOnTouch()) recentre();
         } else if (!on && pointing) {
             pointing = false;
-            sensors.unregisterListener(gyro);
+            if (!calibrating) stopPointSensors();
         }
     }
 
-    /**
-     * The phone held like a remote, screen up and its top towards the TV: turning it left or right (around the axis
-     * through the screen) moves the cursor sideways, tilting its top up or down moves it up or down. Small shakes of
-     * the hand are left out, slow turns stay precise, quick ones go further.
-     */
-    private final SensorEventListener gyro = new SensorEventListener() {
+    private boolean startPointSensors() {
+        Sensor g = sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        if (g == null) return false;
+        Sensor gr = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
+        if (gr == null) gr = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        lastGyroAt = 0; pointCarryX = pointCarryY = 0; haveUp = false;
+        fYaw.reset(); fPitch.reset();
+        countsPerRad = (float) (SCREEN_W / Math.toRadians(Math.max(8f, prefs.pointSpanDeg()))) * prefs.pointSensitivity() / 100f;
+        sensors.unregisterListener(gyro);
+        sensors.unregisterListener(gravityListener);
+        if (gr != null) sensors.registerListener(gravityListener, gr, SensorManager.SENSOR_DELAY_GAME, sensorHandler());
+        sensors.registerListener(gyro, g, SensorManager.SENSOR_DELAY_FASTEST, sensorHandler());
+        return true;
+    }
+
+    private void stopPointSensors() {
+        sensors.unregisterListener(gyro);
+        sensors.unregisterListener(gravityListener);
+    }
+
+    /** Which way is up, in the phone's own axes (smoothed gravity). */
+    private final SensorEventListener gravityListener = new SensorEventListener() {
         @Override public void onSensorChanged(SensorEvent e) {
-            if (!pointing) return;
+            float n = (float) Math.sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]);
+            if (n < 1f) return;
+            float k = haveUp ? (e.sensor.getType() == Sensor.TYPE_GRAVITY ? 0.5f : 0.1f) : 1f;
+            for (int i = 0; i < 3; i++) up[i] = up[i] * (1 - k) + e.values[i] / n * k;
+            haveUp = true;
+        }
+        @Override public void onAccuracyChanged(Sensor s, int a) {}
+    };
+
+    private final SensorEventListener gyro = new SensorEventListener() {
+        private final float[] u = new float[3], pt = new float[3], r = new float[3];
+
+        @Override public void onSensorChanged(SensorEvent e) {
+            if (!pointing && !calibrating) return;
             long at = e.timestamp;
             float dt = lastGyroAt == 0 ? 0 : (at - lastGyroAt) / 1e9f;
             lastGyroAt = at;
             if (dt <= 0 || dt > 0.1f) return;
-            float raw = (float) Math.hypot(e.values[0], e.values[2]);
-            // 1.11: steadier. Slow turns are smoothed hard (a hand's tremor averages out), quick ones barely (no lag);
-            // under 0.05 rad/s nothing moves at all.
-            float a = raw < 0.15f ? 0.2f : raw < 0.5f ? 0.45f : 0.75f;
-            gyroX = gyroX * (1 - a) + e.values[0] * a;
-            gyroZ = gyroZ * (1 - a) + e.values[2] * a;
-            float rate = (float) Math.hypot(gyroX, gyroZ);
-            // Hold OK (1.14): only on a touch where the phone wasn't turned on purpose (over 0.25 rad/s, about 14
-            // degrees a second); a hand's tremor stays under that.
-            if (rate > 0.25f && mousePad != null) mousePad.phoneMoved();
-            if (rate < 0.05f) return;
-            if (mousePad != null && mousePad.isHolding()) return;   // held: the cursor stays on the item
-            float base = prefs.pointSpeed() == 1 ? 900f : prefs.pointSpeed() == 3 ? 1900f : 1300f;
-            float gain = base * (0.55f + Math.min(rate * 1.6f, 2.2f));
-            pointCarryX += -gyroZ * dt * gain;
-            pointCarryY += -gyroX * dt * gain;
+            float wx = e.values[0], wy = e.values[1], wz = e.values[2], yaw, pitch;
+            if (haveUp) {
+                float un = (float) Math.sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+                u[0] = up[0] / un; u[1] = up[1] / un; u[2] = up[2] / un;
+                // Where the phone points: its top, or its back when it's held upright.
+                if (Math.abs(u[1]) > 0.8f) { pt[0] = 0; pt[1] = 0; pt[2] = -1; } else { pt[0] = 0; pt[1] = 1; pt[2] = 0; }
+                float d = pt[0] * u[0] + pt[1] * u[1] + pt[2] * u[2];
+                pt[0] -= d * u[0]; pt[1] -= d * u[1]; pt[2] -= d * u[2];
+                float pn = (float) Math.sqrt(pt[0] * pt[0] + pt[1] * pt[1] + pt[2] * pt[2]);
+                if (pn < 1e-3f) return;
+                pt[0] /= pn; pt[1] /= pn; pt[2] /= pn;
+                // Right = pointing × up.
+                r[0] = pt[1] * u[2] - pt[2] * u[1]; r[1] = pt[2] * u[0] - pt[0] * u[2]; r[2] = pt[0] * u[1] - pt[1] * u[0];
+                yaw = wx * u[0] + wy * u[1] + wz * u[2];
+                pitch = wx * r[0] + wy * r[1] + wz * r[2];
+            } else {   // no gravity sensor yet: the phone's own axes, as before
+                yaw = wz;
+                pitch = wx;
+            }
+            if (calibrating) { calYawDeg += (float) Math.toDegrees(yaw * dt); return; }
+            yaw = fYaw.filter(yaw, dt);
+            pitch = fPitch.filter(pitch, dt);
+            float rate = (float) Math.hypot(yaw, pitch);
+            if (rate < 0.012f) return;   // under about 0.7° a second: still
+            float boost = 1f + 0.35f * Math.max(0f, Math.min(1f, (rate - 1.2f) / 2f));   // fast flicks only
+            pointCarryX += -yaw * dt * countsPerRad * boost;
+            pointCarryY += -pitch * dt * countsPerRad * boost;
             int mx = (int) pointCarryX, my = (int) pointCarryY;
             if (mx != 0 || my != 0) {
                 pointCarryX -= mx; pointCarryY -= my;
-                moveCursor(mx, my);
+                h.post(() -> moveCursor(mx, my));   // small moves, as often as the sensor reads
             }
         }
         @Override public void onAccuracyChanged(Sensor s, int a) {}
     };
+
+    /** The 1€ filter (Casiez et al.): strong smoothing when slow, little lag when fast. */
+    static final class OneEuro {
+        private static final float MIN_CUTOFF = 1.5f, BETA = 0.3f, D_CUTOFF = 1.0f;
+        private float x, dx;
+        private boolean init;
+
+        void reset() { init = false; }
+
+        float filter(float v, float dt) {
+            if (!init) { init = true; x = v; dx = 0; return v; }
+            float d = (v - x) / dt;
+            dx += alpha(D_CUTOFF, dt) * (d - dx);
+            x += alpha(MIN_CUTOFF + BETA * Math.abs(dx), dt) * (v - x);
+            return x;
+        }
+
+        private static float alpha(float cutoff, float dt) {
+            float tau = 1f / (2f * (float) Math.PI * cutoff);
+            return 1f / (1f + tau / dt);
+        }
+    }
+
+    /** Settings > Calibrate pointing: how many degrees, left edge to right edge, this TV takes from where you sit. */
+    private void calibratePointing() {
+        if (sensors == null || sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE) == null) { toast("This phone has no gyroscope"); return; }
+        calibrating = true;
+        calYawDeg = 0;
+        startPointSensors();
+        float[] left = {0};
+        Runnable end = () -> { calibrating = false; if (!pointing) stopPointSensors(); };
+        new AlertDialog.Builder(this).setTitle("Calibrate pointing (1 of 2)")
+                .setMessage("Hold the phone as you point with it. Point its top at the LEFT edge of the TV picture, then tap Next.")
+                .setPositiveButton("Next", (d, w) -> {
+                    left[0] = calYawDeg;
+                    new AlertDialog.Builder(this).setTitle("Calibrate pointing (2 of 2)")
+                            .setMessage("Now point at the RIGHT edge of the picture, then tap Done.")
+                            .setPositiveButton("Done", (d2, w2) -> {
+                                float span = Math.abs(calYawDeg - left[0]);
+                                end.run();
+                                if (span < 8 || span > 120) {
+                                    toast("That measured " + Math.round(span) + "°, which looks wrong. Try again.");
+                                    return;
+                                }
+                                prefs.pointSpanDeg(span);
+                                tv.log("Point mode: calibrated, the screen's width is " + Math.round(span) + "°");
+                                toast("Calibrated: " + Math.round(span) + "° across the TV");
+                            })
+                            .setNegativeButton("Cancel", (d2, w2) -> end.run())
+                            .setOnCancelListener(x -> end.run())
+                            .show();
+                })
+                .setNegativeButton("Cancel", (d, w) -> end.run())
+                .setOnCancelListener(x -> end.run())
+                .show();
+    }
 
     /** In Point mode, while the app is open: two quick shakes bring the cursor back to about the middle. */
     private void updateShakeWatch() {
@@ -3220,7 +3597,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             if (zone != edgeDir) { edgeArmed = false; edgeDir = 0; stopEdgeScroll(); }
             return;   // still in the band: tremor doesn't stop it
         }
-        if (zone == 0 || !prefs.edgeScroll()) return;
+        // 0.23-beta.6: up and down only. Left and right were arrow keys, which open apps' side menus (Nuvio's).
+        if (zone == 0 || zone >= 3 || !prefs.edgeScroll()) return;
         boolean pushed = zone == 1 ? pushY < -40 : zone == 2 ? pushY > 40 : zone == 3 ? pushX < -40 : pushX > 40;
         if (!pushed) return;
         edgeDir = zone;
@@ -3254,7 +3632,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         moveCounts += Math.abs(dx) + Math.abs(dy);
         if (now - moveLogAt >= 2000) {
             tv.log("pointer: " + moveCalls + " moves, " + moveCounts + " counts sent in " + (now - moveLogAt) / 100 / 10f + " s ("
-                    + prefs.padMode() + ", speed " + (Prefs.pointer(prefs.padMode()) && "point".equals(prefs.padMode()) ? prefs.pointSpeed() : prefs.mouseSpeed()) + ")");
+                    + prefs.padMode() + ", " + ("point".equals(prefs.padMode()) ? Math.round(prefs.pointSpanDeg()) + "° span, " + prefs.pointSensitivity() + "%" : "speed " + prefs.mouseSpeed()) + ")");
             moveLogAt = 0; moveCalls = 0; moveCounts = 0;
         }
     }
@@ -3272,15 +3650,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             // 1.16: at the left and top edges the cursor sits on Nuvio's side bar and top bar, which take the
             // arrows and the wheel instead of the row or page. First step: the cursor steps back in a little
             // (the phone's own idea of where it is stays at the edge, so the scrolling goes on).
-            if (edgeSteps == 1 && (edgeDir == 1 || edgeDir == 3)) {
-                hid.move(edgeDir == 3 ? 220 : 0, edgeDir == 1 ? 160 : 0);
+            if (edgeSteps == 1 && edgeDir == 1) {
+                hid.move(0, 160);
                 h.postDelayed(this, 150);
                 return;
             }
             if (edgeDir == 1) hid.scroll(1, 0);
             else if (edgeDir == 2) hid.scroll(-1, 0);
-            else tv.key(edgeDir == 3 ? "KEY_LEFT" : "KEY_RIGHT");
-            h.postDelayed(this, edgeDir <= 2 ? 300 : 550);
+            else return;
+            h.postDelayed(this, 300);
         }
     };
 
@@ -3288,7 +3666,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     @Override public void key(String k) { if (tv.connected()) tv.key(k); else notSent(); }
     @Override public void press(String k) { if (tv.connected()) tv.press(k); }
-    @Override public void release(String k) { if (tv.connected()) tv.release(k); }
+    @Override public void release(String k) { tv.release(k); }   // 0.23-beta.6: queued if the connection is down
     @Override public void mouse(int dx, int dy) { if (tv.connected()) tv.mouseMove(dx, dy); }
     @Override public void click() { if (tv.connected()) tv.click(); else notSent(); }
 
@@ -3353,10 +3731,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         // 1.8: stays connected (the TV and the Bluetooth mouse) for 3 minutes after the app goes away or the screen
         // turns off, so coming back is instant; then lets go, as before.
         h.removeCallbacks(letGo);
-        h.postDelayed(letGo, 180_000);
+        h.postDelayed(letGo, LinkService.running ? prefs.keepConnectedMin() * 60_000L : 180_000);
     }
 
-    private final Runnable letGo = () -> { if (!isResumed) { hid.stop(); tv.disconnect(); } };
+    private final Runnable letGo = () -> { if (!isResumed) { hid.stop(); tv.disconnect(); LinkService.stop(this); } };
 
     private int retries;
 

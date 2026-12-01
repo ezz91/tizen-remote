@@ -253,8 +253,10 @@ final class Views {
             setContentDescription("Mouse: slide to move, tap to click, hold still to hold OK; two fingers scroll, two-finger tap right-clicks");
         }
 
-        private float strip() { return ui.dp(46); }
-        private float bottomStrip() { return ui.dp(40); }
+        /** 0.23-beta.6: the mini touchpad has no scroll strips (two fingers scroll there). */
+        boolean noStrips;
+        private float strip() { return noStrips ? 0 : ui.dp(46); }
+        private float bottomStrip() { return noStrips ? 0 : ui.dp(40); }
         private float stripLeft() { return leftHanded ? 0 : getWidth() - strip(); }
         private boolean inVertical(float x, float y) { return x >= stripLeft() && x <= stripLeft() + strip() && y < getHeight() - bottomStrip(); }
         private boolean inSideways(float x, float y) { return y >= getHeight() - bottomStrip(); }
@@ -339,7 +341,9 @@ final class Views {
                         if (!twoMoved && Math.hypot(ax - twoStartX, ay - twoStartY) > ui.dp(8)) twoMoved = true;
                         if (twoMoved) {
                             // Fingers' direction is the scroll's, as on the strips.
-                            if (Math.abs(dy) >= Math.abs(dx)) twoAccV += -dy / scrollStep(); else twoAccH += dx / scrollStep();
+                            // 0.23-beta.6: sideways (sent as arrow keys) only when clearly sideways, twice the up-down.
+                            if (Math.abs(dx) >= 2 * Math.abs(dy)) twoAccH += dx / scrollStep();
+                            else if (Math.abs(dy) >= Math.abs(dx)) twoAccV += -dy / scrollStep();
                             int v = (int) twoAccV, sw = (int) twoAccH;
                             if (v != 0 || sw != 0) { twoAccV -= v; twoAccH -= sw; m.scroll(v, sw); m.tick(); }
                         }

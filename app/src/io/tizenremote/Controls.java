@@ -30,7 +30,7 @@ import java.util.List;
 public class Controls extends BroadcastReceiver {
     static final String ACTION = "io.tizenremote.CONTROL";
     private static final String CHANNEL = "controls";
-    private static final int ID = 5;
+    static final int ID = 5;
     private static final Handler main = new Handler(Looper.getMainLooper());
 
     @Override public void onReceive(Context c, Intent i) {
@@ -152,6 +152,11 @@ public class Controls extends BroadcastReceiver {
     /** Shown when the app goes away with the TV on; silent; gone after 4 hours, or when the TV is turned off. */
     static void show(Context c) {
         if (!new Prefs(c).lockControls() || !allowed(c)) return;
+        try { ((NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).notify(ID, build(c)); } catch (SecurityException ignored) {}
+    }
+
+    /** The controls notification itself (0.23-beta.6: also what keeps the remote connected, LinkService). */
+    static Notification build(Context c) {
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
         NotificationChannel ch = new NotificationChannel(CHANNEL, "TV controls", NotificationManager.IMPORTANCE_LOW);
         ch.setShowBadge(false);
@@ -184,10 +189,11 @@ public class Controls extends BroadcastReceiver {
                 .setColor(0xFF2C6BED)
                 .setTimeoutAfter(4 * 3600_000L)
                 .build();
-        try { nm.notify(ID, n); } catch (SecurityException ignored) {}
+        return n;
     }
 
     static void hide(Context c) {
+        LinkService.stop(c);
         ((NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).cancel(ID);
     }
 }

@@ -100,6 +100,23 @@ final class Prefs {
 
     /** What a still half second on the mouse pad does: hold OK, as the TV's remote does (true), or hold the button to drag. */
     boolean mouseHoldOk() { return p.getBoolean("mouseHoldOk", true); }
+    /** 0.23-beta.6: Point mode: how many degrees of turn cross the TV's width (Settings > Calibrate pointing). */
+    float pointSpanDeg() { return p.getFloat("pointSpanDeg", 30f); }
+    void pointSpanDeg(float d) { p.edit().putFloat("pointSpanDeg", d).apply(); }
+    /** Point sensitivity in percent (100 = the calibrated span). */
+    int pointSensitivity() { return p.getInt("pointSensitivity", 100); }
+    void pointSensitivity(int v) { p.edit().putInt("pointSensitivity", v).apply(); }
+    /** Point mode: the pointer goes to the middle when the thumb touches the pad. */
+    boolean recentreOnTouch() { return p.getBoolean("recentreOnTouch", false); }
+    /** The one-finger pad above the volume bar on Playing and Apps (and under the open More buttons). */
+    boolean miniPad() { return p.getBoolean("miniPad", true); }
+    /** Remote mode: how long the remote stays connected after leaving the app, in minutes. */
+    int keepConnectedMin() { return p.getInt("keepConnectedMin", 60); }
+    void keepConnectedMin(int m) { p.edit().putInt("keepConnectedMin", m).apply(); }
+    /** The newest item of Nuvio's Continue Watching, as the link last sent it (JSON), and when. */
+    String nuvioCw() { return t().getString("nuvioCw", ""); }
+    void nuvioCw(String json) { t().edit().putString("nuvioCw", json).apply(); }
+
     /** 0.23-beta.5: a still finger does nothing at all ("Nothing" in Settings > Holding still). */
     boolean holdNothing() { return p.getBoolean("holdNothing", false); }
 
