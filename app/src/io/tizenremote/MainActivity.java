@@ -319,6 +319,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (!"apps".equals(id) && searching && appsSearch != null) { appsSearch.clearFocus(); setSearching(false); }
         // 0.23-beta.8: on Playing, an input guess is checked against Nuvio's link.
         if ("playing".equals(id) && nowOnTv.startsWith("input:") && tv != null && tv.connected()) inputOrNuvio(nowOnTv);
+        updateNowWatch();   // 0.23-beta.11
         for (LinearLayout cell : tabViews) {
             String[] t = (String[]) cell.getTag();
             boolean on = t[0].equals(id);
@@ -800,7 +801,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         LinearLayout sw = ui.row();
         sw.setBackground(ui.round(ui.dark ? 0xFF2A2A30 : 0xFFE9E9EE, 12));
         sw.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
-        String[][] modes = {{"touchpad", Icons.TOUCHPAD, "Touchpad"}, {"pointer", Icons.MOUSE, "Pointer: the Bluetooth mouse; tap again for the gyro"}};
+        String[][] modes = {{"touchpad", Icons.TOUCHPAD, "Touchpad"}, {"arrows", Icons.DPAD, "Arrows"}, {"pointer", Icons.MOUSE, "Pointer: the Bluetooth mouse; tap again for the gyro"}};
         for (String[] m : modes) {
             FrameLayout b = new FrameLayout(this);
             b.addView(ui.icon(m[1], ui.text2, false, 16), new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
@@ -815,8 +816,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             b.setContentDescription(m[2]);
             b.setOnClickListener(v -> {
                 String now = prefs.padMode();
-                if ("touchpad".equals(m[0])) {
-                    prefs.padMode("touchpad");
+                if ("touchpad".equals(m[0]) || "arrows".equals(m[0])) {
+                    prefs.padMode(m[0]);
                 } else if (Prefs.pointer(now)) {   // Pointer again: the gyro on or off
                     boolean gyroOn = !"point".equals(now);
                     if (gyroOn && (sensors == null || sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE) == null)) {
@@ -849,7 +850,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private void paintMiniSwitch(LinearLayout sw, String mode) {
         for (int i = 0; i < sw.getChildCount(); i++) {
             FrameLayout b = (FrameLayout) sw.getChildAt(i);
-            boolean on = "pointer".equals(b.getTag()) ? Prefs.pointer(mode) : !Prefs.pointer(mode);
+            boolean on = "pointer".equals(b.getTag()) ? Prefs.pointer(mode) : mode.equals(b.getTag());
             b.setBackground(on ? ui.round(ui.dark ? 0xFF45454D : 0xFFFFFFFF, 9) : null);
             ((Icons.IconDrawable) ((ImageView) b.getChildAt(0)).getDrawable()).setColor(on ? ui.text : ui.text3);
             if (b.getChildCount() > 1) {   // Pointer: the mouse, or the phone while the gyro is on (and the green dot)
@@ -881,6 +882,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
      */
     private final class MiniPad extends FrameLayout {
         final Views.Touchpad tp;
+        final Views.DPad dp;
         final Views.MousePad mp;
         final LinearLayout modes;
 
@@ -897,7 +899,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             mp.holdNothing = prefs.holdNothing();
             mp.compact = true;
             mp.hint = "";
+            dp = new Views.DPad(MainActivity.this, ui, MainActivity.this);   // 0.23-beta.11: Arrows here too
             addView(tp, new FrameLayout.LayoutParams(-1, -1));
+            FrameLayout.LayoutParams dl = new FrameLayout.LayoutParams(-1, -1);
+            dl.setMargins(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
+            addView(dp, dl);
             addView(mp, new FrameLayout.LayoutParams(-1, -1));
             modes = miniSwitch();
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
@@ -931,8 +937,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             String m = prefs.padMode();
             // 0.23-beta.10: Mouse and Pointer always use the mouse pad here, with both scroll strips (beta.6 to 9 fell
             // back to the touchpad, which has none, whenever the Bluetooth mouse wasn't connected at that moment).
-            boolean mouseNow = Prefs.pointer(m);
-            tp.setVisibility(mouseNow ? View.GONE : View.VISIBLE);
+            boolean mouseNow = Prefs.pointer(m), arrows = "arrows".equals(m);
+            tp.setVisibility(mouseNow || arrows ? View.GONE : View.VISIBLE);
+            dp.setVisibility(arrows ? View.VISIBLE : View.GONE);
             mp.setVisibility(mouseNow ? View.VISIBLE : View.GONE);
             mp.point = "point".equals(m);
             // 2. Left-handed: the side strip and the style icons on the left, as on the big pad.
@@ -1115,14 +1122,73 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     // MARK: - Playing screen
 
+    /**
+     * 0.23-beta.11, Playing (layout 2): a card with what's playing (Nuvio says: poster, title, episode, a seek bar
+     * with Sync with TV; other apps: their icon and name, and the skip slider in the bar's place), one row of Subtitles,
+     * skip back, the big Pause, skip forward and Audio (Subtitles and Audio only with Nuvio in front), and the touchpad
+     * in all the room left.
+     */
     private LinearLayout playingPage() {
         LinearLayout p = ui.column();
         p.setGravity(Gravity.CENTER_HORIZONTAL);
-        // 0.23: the big pause in the middle, Subtitles and Audio either side.
+
+        LinearLayout card = ui.row();
+        card.setBackground(ui.outlined(ui.pad, 20, ui.line));
+        card.setPadding(ui.dp(10), ui.dp(10), ui.dp(12), ui.dp(10));
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        nowPoster = new ImageView(this);
+        nowPoster.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        nowPoster.setBackground(ui.round(ui.surface2, 8));
+        roundClip(nowPoster, 8);
+        card.addView(nowPoster, new LinearLayout.LayoutParams(ui.dp(52), ui.dp(74)));
+        LinearLayout info = ui.column();
+        info.setPadding(ui.dp(12), 0, 0, 0);
+        nowTitle = ui.text("", 16, ui.text, true);
+        nowTitle.setSingleLine(true);
+        nowTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        info.addView(nowTitle);
+        nowSub = ui.text("", 12, ui.text2, false);
+        nowSub.setSingleLine(true);
+        nowSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        nowSub.setPadding(0, ui.dp(3), 0, ui.dp(6));
+        info.addView(nowSub);
+        // The seek bar (Nuvio), or the skip slider (other apps) in its place.
+        nowBarBox = new FrameLayout(this);
+        LinearLayout seekRow = ui.row();
+        nowElapsed = ui.text("0:00", 11, ui.text2, true);
+        seekRow.addView(nowElapsed, new LinearLayout.LayoutParams(ui.dp(40), -2));
+        nowBar = new SeekBarView();
+        seekRow.addView(nowBar, new LinearLayout.LayoutParams(0, ui.dp(36), 1));
+        nowLeft = ui.text("", 11, ui.text2, true);
+        nowLeft.setGravity(Gravity.END);
+        seekRow.addView(nowLeft, new LinearLayout.LayoutParams(ui.dp(46), -2));
+        nowSync = new Switch(this);
+        accentSwitch(nowSync);
+        nowSync.setText("Sync");
+        nowSync.setTextSize(10);
+        nowSync.setTextColor(ui.text3);
+        nowSync.setOnCheckedChangeListener((v, on) -> { prefs.set("sync:" + NUVIO, on); if (on) updateNowCard(); });
+        seekRow.addView(nowSync, ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 0, 0, 0));
+        nowSeekRow = seekRow;
+        nowBarBox.addView(seekRow, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
+        LinearLayout skipRow = ui.row();
+        skipRow.addView(skipButton(Icons.REWIND, "Skip back", "KEY_LEFT"), sq(36));
+        Views.Scrub scrub = new Views.Scrub(this, ui, this);
+        skipRow.addView(scrub, ui.margins(new LinearLayout.LayoutParams(0, ui.dp(36), 1), 6, 0, 6, 0));
+        skipRow.addView(skipButton(Icons.FORWARD, "Skip forward", "KEY_RIGHT"), sq(36));
+        nowSkipRow = skipRow;
+        nowBarBox.addView(skipRow, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
+        info.addView(nowBarBox, new LinearLayout.LayoutParams(-1, ui.dp(40)));
+        card.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
+        skipBox = card;
+        p.addView(card, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, 0));
+
+        // Subtitles · skip back · Pause · skip forward · Audio
         LinearLayout big = ui.row();
         big.setGravity(Gravity.CENTER);
         subsButton = roundAction(Icons.SUBTITLES, "Subtitles", () -> trackButton(true));
-        big.addView(subsButton, sq(48));
+        big.addView(subsButton, ui.margins(sq(48), 0, 0, 10, 0));
+        big.addView(skipButton(Icons.REWIND, "Skip back", "KEY_LEFT"), sq(48));
         FrameLayout play = new FrameLayout(this);
         play.setBackground(ui.pressable(ui.dark ? 0xFFF5F5F7 : 0xFF1C1C1E, 42));
         playIcon = ui.icon(Icons.PAUSE, ui.dark ? 0xFF111111 : Color.WHITE, true, 32);
@@ -1130,80 +1196,182 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         play.setClickable(true);
         play.setContentDescription("Pause or play");
         play.setOnClickListener(v -> playPause());
-        big.addView(play, ui.margins(sq(84), 22, 0, 22, 0));
+        big.addView(play, ui.margins(sq(84), 16, 0, 16, 0));
+        big.addView(skipButton(Icons.FORWARD, "Skip forward", "KEY_RIGHT"), sq(48));
         audioButton = roundAction(Icons.AUDIO, "Audio", () -> trackButton(false));
-        big.addView(audioButton, sq(48));
-        p.addView(big, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 12, 0, 0));
-        LinearLayout labels = ui.row();
-        labels.setGravity(Gravity.CENTER);
-        TextView ls = ui.text("Subtitles", 11, ui.text3, true), la = ui.text("Audio", 11, ui.text3, true);
-        subsLabel = ls; audioLabel = la;
-        ls.setGravity(Gravity.CENTER); la.setGravity(Gravity.CENTER);
-        labels.addView(ls, new LinearLayout.LayoutParams(ui.dp(48 + 16), -2));
-        labels.addView(new View(this), new LinearLayout.LayoutParams(ui.dp(84 + 44 - 16), 1));
-        labels.addView(la, new LinearLayout.LayoutParams(ui.dp(48 + 16), -2));
-        p.addView(labels, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 4, 0, 0));
-
-        // The skip box: rewind and forward (tap or hold), and the slider between them (drag the dot further).
-        LinearLayout box = ui.column();
-        box.setBackground(ui.outlined(ui.pad, 20, ui.line));
-        box.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(8));
-        LinearLayout row = ui.row();
-        row.addView(skipButton(Icons.REWIND, "Skip back", "KEY_LEFT"), sq(40));
-        Views.Scrub scrub = new Views.Scrub(this, ui, this);
-        row.addView(scrub, ui.margins(new LinearLayout.LayoutParams(0, ui.dp(40), 1), 8, 0, 8, 0));
-        row.addView(skipButton(Icons.FORWARD, "Skip forward", "KEY_RIGHT"), sq(40));
-        box.addView(row);
-        TextView how = ui.text("Tap << or >> to skip · Drag the dot to skip further", 11, ui.text3, false);
-        how.setGravity(Gravity.CENTER);
-        box.addView(how, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 6, 0, 0));
-        skipBox = box;
-        p.addView(box, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 14, 0, 0));
-
-        // 0.23-beta.2: Show | Hide, compact: Show opens the player's controls (the same key as before) and reads
-        // Hide for 5 s, as most players hide them by themselves. The remote can't see whether they're showing, and no
-        // key hides them everywhere without leaving the player (Back can leave it), so Hide only sets the word back.
-        LinearLayout opts = ui.row();
-        showButton = ui.row();
-        showButton.setGravity(Gravity.CENTER);
-        showButton.setBackground(ui.pressable(ui.surface, 20));
-        showIcon = new ImageView(this);
-        showButton.addView(showIcon, sq(20));
-        showLabel = ui.text("", 14, ui.text, true);
-        showLabel.setPadding(ui.dp(8), 0, 0, 0);
-        showButton.addView(showLabel);
-        showButton.setClickable(true);
-        showButton.setOnClickListener(v -> {
-            tick();
-            if (controlsShown) {
-                // 0.23-beta.6: our Nuvio build hides its controls on Yellow (only if they're showing); elsewhere
-                // nothing safe hides them, so Hide just sets the word back.
-                if (NUVIO.equals(nowOnTv) && tv.connected()) tv.key("KEY_YELLOW");
-                setControlsShown(false);
-                return;
-            }
-            if (!tv.connected()) { notSent(); return; }
-            tv.key("KEY_UP");
-            setControlsShown(true);
-        });
-        setControlsShown(false);
-        opts.addView(showButton, Ui.weight(0.8f, ui.dp(42)));
-        LinearLayout ok = ui.row();
-        ok.setGravity(Gravity.CENTER);
-        ok.setBackground(ui.pressable(ui.surface, 20));
-        ok.addView(ui.icon(Icons.SKIP, ui.text, false, 20));
-        TextView okl = ui.text("OK / Skip intro", 14, ui.text, true);
-        okl.setPadding(ui.dp(8), 0, 0, 0);
-        ok.addView(okl);
-        ok.setClickable(true);
-        ok.setContentDescription("OK or skip intro");
-        ok.setOnClickListener(v -> { send("KEY_ENTER"); tick(); });
-        opts.addView(ok, ui.margins(Ui.weight(1.2f, ui.dp(42)), 10, 0, 0, 0));
-        p.addView(opts, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(42)), 0, 12, 0, 0));
+        big.addView(audioButton, ui.margins(sq(48), 10, 0, 0, 0));
+        p.addView(big, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 14, 0, 0));
         updatePlayingButtons();
-        // 0.23-beta.6: the mini touchpad fills the space left above the volume bar.
-        if (prefs.miniPad()) p.addView(new MiniPad(), ui.margins(new LinearLayout.LayoutParams(-1, 0, 1), 0, 12, 0, 0));
+        updateNowCard();
+        // The touchpad takes all the room left.
+        if (prefs.miniPad()) p.addView(new MiniPad(), ui.margins(new LinearLayout.LayoutParams(-1, 0, 1), 0, 14, 0, 0));
         return p;
+    }
+
+    // MARK: - 0.23-beta.11: what's playing (Nuvio's "now" over the link)
+
+    private ImageView nowPoster;
+    private TextView nowTitle, nowSub, nowElapsed, nowLeft;
+    private FrameLayout nowBarBox;
+    private View nowSeekRow, nowSkipRow;
+    private SeekBarView nowBar;
+    private Switch nowSync;
+    private org.json.JSONObject nowData;
+    private long nowAt;
+    private String nowPosterUrl = "";
+
+    /** A "now" from Nuvio: kept with the time it came, and the card follows. */
+    private void onNuvioNow(org.json.JSONObject d) {
+        if (d.optBoolean("closed")) { nowData = null; updateNowCard(); return; }
+        nowData = d;
+        nowAt = SystemClockNow();
+        if (!NUVIO.equals(nowOnTv)) { nowOnTv = NUVIO; refreshTiles(); }
+        if (playIcon != null) playIcon.setImageDrawable(Icons.of(d.optBoolean("playing") ? Icons.PAUSE : Icons.PLAY, ui.dark ? 0xFF111111 : Color.WHITE, true));
+        updateNowCard();
+    }
+
+    /** Listening only while Playing shows and the app is in front. */
+    private void updateNowWatch() {
+        boolean on = isResumed && "playing".equals(tab) && tv != null && !tv.host().isEmpty();
+        tv.nuvioWatch(on, this::onNuvioNow);
+        h.removeCallbacks(nowTick);
+        if (on) h.postDelayed(nowTick, 250);
+        else nowData = null;
+    }
+
+    private final Runnable nowTick = new Runnable() {
+        @Override public void run() {
+            if (!isResumed || !"playing".equals(tab)) return;
+            updateNowBar();
+            h.postDelayed(this, 250);
+        }
+    };
+
+    /** The card: Nuvio's title, episode and poster with the seek bar; else the app in front and the skip slider. */
+    private void updateNowCard() {
+        if (nowTitle == null) return;
+        org.json.JSONObject d = nowData;
+        boolean nuvio = d != null;
+        nowSeekRow.setVisibility(nuvio ? View.VISIBLE : View.GONE);
+        nowSkipRow.setVisibility(nuvio ? View.GONE : View.VISIBLE);
+        nowSync.setOnCheckedChangeListener(null);
+        nowSync.setChecked(prefs.getBool("sync:" + NUVIO, true));
+        nowSync.setOnCheckedChangeListener((v, on) -> { prefs.set("sync:" + NUVIO, on); if (on) updateNowBar(); });
+        if (nuvio) {
+            String t = d.isNull("title") ? "" : d.optString("title", "");
+            String sub = d.isNull("subtitle") ? "" : d.optString("subtitle", "");
+            nowTitle.setText(t.isEmpty() ? "Nuvio" : t);
+            nowSub.setText(sub.isEmpty() ? "Nuvio" : sub + " · Nuvio");
+            String url = d.isNull("poster") ? "" : d.optString("poster", "");
+            if (!url.equals(nowPosterUrl)) {
+                nowPosterUrl = url;
+                nowPoster.setImageDrawable(null);
+                if (url.startsWith("https://")) loadPoster(url, bmp -> { if (url.equals(nowPosterUrl)) nowPoster.setImageDrawable(new BitmapDrawable(getResources(), bmp)); });
+            }
+            updateNowBar();
+            return;
+        }
+        // Another app (or nothing known): its icon and name.
+        nowPosterUrl = "";
+        String id = nowOnTv;
+        String name = id.isEmpty() ? "" : nowOnTvName();
+        nowTitle.setText(name.isEmpty() ? "Nothing known on the TV" : name);
+        nowSub.setText(NUVIO.equals(id) ? "Nothing playing in Nuvio right now" : id.startsWith("input:") ? "An input: no player to follow" : "This app doesn't share what's playing");
+        nowPoster.setImageDrawable(Icons.of(id.startsWith("input:") ? Icons.MONITOR : Icons.APP, ui.text3, false));
+        nowPoster.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        if (!id.isEmpty() && !id.startsWith("input:")) loadIcon(id, bmp -> { nowPoster.setScaleType(ImageView.ScaleType.FIT_CENTER); nowPoster.setImageDrawable(new BitmapDrawable(getResources(), bmp)); });
+    }
+
+    /** Elapsed, −remaining and the bar: from the last "now", moved on smoothly while it plays (with Sync on). */
+    private void updateNowBar() {
+        org.json.JSONObject d = nowData;
+        if (d == null || nowBar == null || nowBar.dragging) return;
+        if (!prefs.getBool("sync:" + NUVIO, true)) return;
+        long dur = d.optLong("durationMs");
+        long pos = d.optLong("positionMs") + (d.optBoolean("playing") ? SystemClockNow() - nowAt : 0);
+        if (dur > 0) pos = Math.min(pos, dur);
+        nowPoster.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        nowBar.set(pos, dur);
+        nowElapsed.setText(clock(pos));
+        nowLeft.setText(dur > 0 ? "−" + clock(dur - pos) : "");
+    }
+
+    private static String clock(long ms) {
+        long sec = Math.max(0, ms / 1000), h = sec / 3600, m = sec / 60 % 60, s = sec % 60;
+        return h > 0 ? String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s) : String.format(Locale.ROOT, "%d:%02d", m, s);
+    }
+
+    /** The seek bar: drag to a time (a bubble shows it), let go to jump Nuvio there. */
+    private final class SeekBarView extends View {
+        long pos, dur;
+        boolean dragging;
+        private float dragX;
+        private final android.graphics.Paint track = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                fill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                knob = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                bubble = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                bubbleText = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        SeekBarView() {
+            super(MainActivity.this);
+            track.setColor(ui.surface2);
+            fill.setColor(ui.accent);
+            knob.setColor(ui.dark ? Color.WHITE : ui.accent);
+            bubble.setColor(ui.dark ? 0xF0303038 : 0xF01C1C1E);
+            bubbleText.setColor(Color.WHITE);
+            bubbleText.setTextSize(ui.dp(11));
+            bubbleText.setTextAlign(android.graphics.Paint.Align.CENTER);
+            setContentDescription("Position: drag to jump");
+        }
+
+        void set(long p, long d) { pos = p; dur = d; invalidate(); }
+
+        private float pad() { return ui.dp(8); }
+
+        private long at(float x) {
+            float f = Math.max(0f, Math.min(1f, (x - pad()) / Math.max(1f, getWidth() - 2 * pad())));
+            return (long) (f * dur);
+        }
+
+        @SuppressWarnings("ClickableViewAccessibility")
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (dur <= 0) return false;
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                    dragging = true; dragX = e.getX(); invalidate(); return true;
+                case MotionEvent.ACTION_MOVE:
+                    dragX = e.getX(); invalidate(); return true;
+                case MotionEvent.ACTION_UP: {
+                    long to = at(e.getX());
+                    dragging = false;
+                    try { tv.nuvioTell(new org.json.JSONObject().put("t", "seek").put("positionMs", to)); } catch (Exception ignored) {}
+                    tick();
+                    // Shown there at once; Nuvio's next "now" confirms it.
+                    if (nowData != null) try { nowData.put("positionMs", to); nowAt = SystemClockNow(); } catch (Exception ignored) {}
+                    set(to, dur);
+                    updateNowBar();
+                    return true;
+                }
+                default:
+                    dragging = false; invalidate(); return true;
+            }
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            float cy = getHeight() / 2f + ui.dp(4), th = ui.dp(4), l = pad(), r = getWidth() - pad();
+            c.drawRoundRect(new android.graphics.RectF(l, cy - th / 2, r, cy + th / 2), th / 2, th / 2, track);
+            float f = dur > 0 ? Math.max(0f, Math.min(1f, (dragging ? at(dragX) : pos) / (float) dur)) : 0f;
+            float x = l + (r - l) * f;
+            c.drawRoundRect(new android.graphics.RectF(l, cy - th / 2, x, cy + th / 2), th / 2, th / 2, fill);
+            c.drawCircle(x, cy, ui.dp(dragging ? 8 : 6), knob);
+            if (dragging) {
+                String t = clock(at(dragX));
+                float bw = bubbleText.measureText(t) + ui.dp(12), bx = Math.max(bw / 2, Math.min(getWidth() - bw / 2, x));
+                c.drawRoundRect(new android.graphics.RectF(bx - bw / 2, 0, bx + bw / 2, ui.dp(16)), ui.dp(8), ui.dp(8), bubble);
+                c.drawText(t, bx, ui.dp(12), bubbleText);
+            }
+        }
     }
 
     private LinearLayout showButton;
@@ -1257,8 +1425,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (subsButton == null) return;
         // 0.23-beta.8: greyed only on an input the TV confirmed (and Nuvio's link didn't answer), and never switched
         // off: a tap asks again, so a stale guess can't block them.
-        boolean input = nowOnTv.startsWith("input:");
-        for (View v : new View[]{subsButton, audioButton, subsLabel, audioLabel}) v.setAlpha(input ? 0.3f : 1f);
+        // 0.23-beta.11: shown only with Nuvio in front (the only app that takes them).
+        int vis = NUVIO.equals(nowOnTv) ? View.VISIBLE : View.GONE;
+        subsButton.setVisibility(vis);
+        audioButton.setVisibility(vis);
+        updateNowCard();
     }
 
     /**
@@ -3049,9 +3220,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private int tourStep;
 
     private static final String[][] TOUR = {
-        {"remote", "Touchpad and its styles", "Pick a style with the icons at the top: Touchpad, Arrows, Mouse and Point. The other corner has Invert and Left-handed. The small pads on Playing and Apps have Touchpad and Pointer; tap Pointer again for the gyro."},
+        {"remote", "Touchpad and its styles", "Pick a style with the icons at the top: Touchpad, Arrows, Mouse and Point. The other corner has Invert and Left-handed. The small pads on Playing and Apps have Touchpad, Arrows and Pointer; tap Pointer again for the gyro."},
         {"remote", "More buttons", "Tap here, or swipe up: Numbers (channels and digits), Media (colour keys and playback) and TV (Source, Guide, Info, Menu). Close is in the same place."},
-        {"playing", "The skip bar", "Tap << or >> to skip. Drag the dot to skip further; the further you drag, the faster. It springs back when you let go."},
+        {"playing", "What's playing", "With Nuvio the card shows the title and a bar: drag it to jump (Sync with TV keeps it in step). Other apps get the skip slider: tap « » or drag the dot to skip further."},
         {"apps", "Apps", "Continue where you left off, your recent and pinned apps, and every app on the TV. Hold a tile to change it."},
         {"", "Remote mode", "The phone's volume buttons and back gesture work the TV, and the screen stays on while you use it."},
         {"", "Power and the sleep timer", "Tap to turn the TV on. Hold to turn it off; keep holding for the sleep timer."}
@@ -4093,6 +4264,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         tv.forgetInputChannel();   // asked again each time the app opens
         updateShakeWatch();
         updateWarmGyro();
+        updateNowWatch();
         try { registerReceiver(bluetoothState, new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)); } catch (RuntimeException ignored) {}
         h.removeCallbacks(autoPoll);
         h.postDelayed(autoPoll, 1500);
@@ -4104,6 +4276,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         isResumed = false;
         setPointing(false);
         updateWarmGyro();   // 0.23-beta.9: the warm gyro rests while the app is away
+        updateNowWatch();
         shown = false;
         lastShown = System.currentTimeMillis();
         prefs.leftAt(System.currentTimeMillis());

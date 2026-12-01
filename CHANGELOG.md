@@ -1,5 +1,20 @@
 # Tizen Remote: changes
 
+## 0.23-beta.11 (1 December 2026)
+
+With Nuvio build `NuvioTV-Tizen-1.5.2-titles-tracks-click-3.wgt`. Untested on the TV.
+
+- Playing, layout 2: a card at the top. With Nuvio playing (its link sends what's playing about once a second):
+  the poster, the title, "S1 · E1 · Pilot · Nuvio", and a seek bar with the time gone, the time left and a small
+  Sync with TV switch; the bar moves on smoothly between Nuvio's messages; drag it (a bubble shows the time) and let
+  go to jump there. Sync is remembered. Other apps: their icon and name, "This app doesn't share what's playing",
+  and the skip slider in the bar's place.
+- One row under it: Subtitles, skip back, the big Pause, skip forward, Audio; Subtitles and Audio only with Nuvio in
+  front. Show/Hide and OK / Skip intro are gone. The touchpad takes all the room left.
+- The mini touchpads (Playing, Apps, under More buttons) have three style icons: Touchpad, Arrows (the OK circle,
+  hold to repeat) and Pointer (tap again for the gyro). Invert and Left-handed are the big pad's.
+- Tour: the Playing step and the mini pad icons.
+
 ## 0.23-beta.10 (1 December 2026)
 
 - Scroll strips back on the mini pads (Playing, Apps, under More buttons): in Mouse and Pointer styles they now

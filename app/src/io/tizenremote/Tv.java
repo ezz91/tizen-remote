@@ -842,6 +842,68 @@ final class Tv {
         });
     }
 
+    // MARK: - 0.23-beta.11: listening to Nuvio ("now": what's playing) while the Playing tab shows
+
+    private volatile Ws nuvioWatchWs;
+    private volatile boolean nuvioWatching;
+    private volatile java.util.function.Consumer<JSONObject> nuvioNow;
+    private final ExecutorService watchLane = Executors.newSingleThreadExecutor();
+
+    /** Joins the Nuvio channel and keeps it (trying again every 5 s) until turned off; "now" messages to the listener. */
+    void nuvioWatch(boolean on, java.util.function.Consumer<JSONObject> listener) {
+        nuvioNow = listener;
+        if (on == nuvioWatching) return;
+        nuvioWatching = on;
+        if (!on) { Ws w = nuvioWatchWs; nuvioWatchWs = null; if (w != null) w.close(); return; }
+        watchLane.execute(this::watchLoop);
+    }
+
+    private void watchLoop() {
+        String path = "/api/v2/channels/" + NUVIO_CHANNEL + "?name=" + enc(Ws.b64(NAME.getBytes(StandardCharsets.UTF_8)));
+        while (nuvioWatching) {
+            String h = host();
+            CountDownLatch closed = new CountDownLatch(1);
+            Ws.Listener l = new Ws.Listener() {
+                public void onText(String text) {
+                    try {
+                        JSONObject m = new JSONObject(text);
+                        if (!"nuvio".equals(m.optString("event"))) return;
+                        Object d = m.opt("data");
+                        JSONObject data = d instanceof JSONObject ? (JSONObject) d : d instanceof String ? new JSONObject((String) d) : null;
+                        if (data == null || !"now".equals(data.optString("t"))) return;
+                        java.util.function.Consumer<JSONObject> c = nuvioNow;
+                        if (c != null) main.post(() -> c.accept(data));
+                    } catch (Exception ignored) {}
+                }
+                public void onClosed(String why) { closed.countDown(); }
+            };
+            Ws w = null;
+            for (int port2 : new int[]{8001, 8002}) {
+                if (h.isEmpty()) break;
+                try { w = Ws.open(h, port2, path, port2 == 8002, 4000, l); break; } catch (IOException ignored) {}
+            }
+            if (w != null) {
+                nuvioWatchWs = w;
+                if (!nuvioWatching) w.close();
+                try { closed.await(); } catch (InterruptedException e) { return; }
+                nuvioWatchWs = null;
+            }
+            if (!nuvioWatching) return;
+            try { Thread.sleep(5000); } catch (InterruptedException e) { return; }
+        }
+    }
+
+    /** One message to Nuvio ("seek"): on the listening channel when it's open, else on a channel of its own. */
+    void nuvioTell(JSONObject request) {
+        try {
+            JSONObject msg = new JSONObject().put("method", "ms.channel.emit").put("params",
+                    new JSONObject().put("event", "nuvio").put("data", request.toString()).put("to", "broadcast"));
+            Ws w = nuvioWatchWs;
+            if (w != null && w.isOpen()) { String s = msg.toString(); net.execute(() -> w.send(s)); return; }
+            nuvioAsk(request, "-", 1500, (why, r) -> {});
+        } catch (Exception ignored) {}
+    }
+
     // MARK: - IP Control (the TV's "IP Remote" setting)
 
     /**
