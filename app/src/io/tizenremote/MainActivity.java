@@ -126,6 +126,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** Builds (or rebuilds, after a theme change) the whole screen. */
     private void build() {
         moreSheet = null;   // 0.23: the sheet belongs to the old pad
+        sheetFiller = null;
         searching = false;
         keyboardSeen = false;
         miniPads.clear();
@@ -348,6 +349,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     private LinearLayout remotePage() {
         LinearLayout p = ui.column();
+        remoteColumn = p;
 
         padHolder = new FrameLayout(this);
         android.graphics.drawable.GradientDrawable padBg = new android.graphics.drawable.GradientDrawable();
@@ -501,170 +503,226 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         pill.setContentDescription(open ? "Close More buttons" : "More buttons: Source, Guide, numbers, colours");
     }
 
+    // MARK: - 0.23-beta.9: More buttons, redesigned (version 2)
+
+    private LinearLayout remoteColumn, sheetBody;
+    private View sheetFiller;
+    private int sheetKeyH = 26;
+
+    /** The sheet's colours: the dark ones from the design; lighter equivalents in the light theme. */
+    private int sheetKeyColour() { return ui.dark ? 0xFF2A2C34 : 0xFFEDEDF1; }
+
     /**
-     * The sheet over the pad: Source, Guide, Info, Menu; channels, numbers and List, Mute, Exit; the colour keys;
-     * Subtitles, Stop, Play, Pause. Swipe down on its top (or Back) to close: the pad is as it was.
+     * One raised card in place of the pad: a segmented control (Numbers | Media | TV, the last one kept) over a body
+     * whose height is always the Numbers tab's, so the Close pill under it and the touchpad under that never move.
+     * Close (or Back) puts the pad back.
      */
     private void showMoreSheet() {
-        if (moreSheet != null) return;
+        if (moreSheet != null || remoteColumn == null) return;
         tick();
-        LinearLayout sheet = ui.column();
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setColor(ui.dark ? ui.surface : 0xFFF7F7FA);
-        float r = ui.dp(24), rb = ui.dp(28);
-        bg.setCornerRadii(new float[]{r, r, r, r, rb, rb, rb, rb});
-        bg.setStroke(ui.dp(1), ui.line);
-        sheet.setBackground(bg);
-        sheet.setClickable(true);
-        sheet.setElevation(ui.dp(12));
+        sheetKeyH = 26;
+        LinearLayout card = ui.column();
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                ui.dark ? new int[]{0xFF22242C, 0xFF1C1D23} : new int[]{0xFFFFFFFF, 0xFFF4F4F7});
+        bg.setCornerRadius(ui.dp(20));
+        bg.setStroke(ui.dp(1), ui.dark ? 0xFF2E3038 : ui.line);
+        card.setBackground(bg);
+        card.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
+        card.setClickable(true);
 
-        // The grab handle: swipe down (or tap) to close.
-        FrameLayout grab = new FrameLayout(this);
-        View handle = new View(this);
-        handle.setBackground(ui.round(ui.text3, 3));
-        grab.addView(handle, new FrameLayout.LayoutParams(ui.dp(40), ui.dp(5), Gravity.CENTER));
-        grab.setContentDescription("Close More buttons");
-        sheet.addView(grab, new LinearLayout.LayoutParams(-1, ui.dp(26)));
+        // Numbers | Media | TV
+        LinearLayout seg = ui.row();
+        seg.setBackground(ui.round(ui.dark ? 0xFF1A1B20 : 0xFFE4E4EA, 12));
+        seg.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
+        String[] tabs = {"Numbers", "Media", "TV"};
+        TextView[] cells = new TextView[3];
+        for (int i = 0; i < 3; i++) {
+            TextView t = ui.text(tabs[i], 13, ui.text2, true);
+            t.setGravity(Gravity.CENTER);
+            final int at = i;
+            t.setOnClickListener(v -> { tick(); prefs.moreTab(at); fillSheetTab(at, cells); });
+            cells[i] = t;
+            seg.addView(t, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        card.addView(seg, new LinearLayout.LayoutParams(-1, ui.dp(36)));
+        sheetBody = ui.column();
+        sheetBody.setGravity(Gravity.CENTER);
+        card.addView(sheetBody, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(numbersHeight())), 0, 8, 0, 0));
+        fillSheetTab(prefs.moreTab(), cells);
 
-        ScrollView sv = new ScrollView(this);
-        sv.setVerticalScrollBarEnabled(false);
-        LinearLayout c = ui.column();
-        c.setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(14));
-        sv.addView(c);
-        sheet.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        moreSheet = card;
+        remoteColumn.addView(card, 0, new LinearLayout.LayoutParams(-1, -2));
+        padHolder.setVisibility(View.GONE);
+        updateMorePill(moreButton, true);
+        // The touchpad under the Close pill takes all the room left (at least 140).
+        View under = sheetMini;
+        if (under == null) { sheetFiller = new View(this); under = sheetFiller; remoteColumn.addView(sheetFiller); }
+        LinearLayout.LayoutParams ul = ui.margins(new LinearLayout.LayoutParams(-1, 0, 1), 0, 10, 0, 0);
+        under.setLayoutParams(ul);
+        under.setMinimumHeight(ui.dp(140));
+        under.setVisibility(View.VISIBLE);
+        if (sheetMini != null) sheetMini.apply();
+        card.setAlpha(0f);
+        card.animate().alpha(1f).setDuration(160).start();
+        // A small screen: the number keys shrink (not under 24) before the touchpad goes under 140.
+        card.post(() -> {
+            if (sheetMini == null || moreSheet != card) return;
+            int short_ = ui.dp(140) - sheetMini.getHeight();
+            if (short_ <= 0) return;
+            int deficitDp = (short_ + ui.dp(1) - 1) / Math.max(1, ui.dp(1));
+            int keyH = Math.max(24, sheetKeyH - (deficitDp + 3) / 4);
+            if (keyH == sheetKeyH) return;
+            sheetKeyH = keyH;
+            sheetBody.getLayoutParams().height = ui.dp(numbersHeight());
+            sheetBody.requestLayout();
+            fillSheetTab(prefs.moreTab(), cells);
+        });
+    }
 
-        // Source, Guide, Info, Menu
-        LinearLayout top = ui.row();
-        String[][] t = {{"Source", Icons.SOURCE, "KEY_SOURCE"}, {"Guide", Icons.GUIDE, "KEY_GUIDE"}, {"Info", Icons.INFO, "KEY_INFO"}, {"Menu", Icons.MENU, "KEY_MENU"}};
-        for (int i = 0; i < t.length; i++) top.addView(sheetKey(t[i][0], t[i][1], t[i][2], 18), ui.margins(Ui.weight(1, ui.dp(44)), i == 0 ? 0 : 8, 0, 0, 0));
-        c.addView(top);
+    /** The Numbers tab's height: 4 rows of number keys and 3 gaps of 6. */
+    private int numbersHeight() { return 4 * sheetKeyH + 3 * 6; }
 
-        // CH capsule | numbers | List, Mute, Exit
-        LinearLayout mid = ui.row();
-        mid.setGravity(Gravity.TOP);
+    private void fillSheetTab(int tab, TextView[] cells) {
+        for (int i = 0; i < cells.length; i++) {
+            boolean on = i == tab;
+            cells[i].setBackground(on ? ui.round(ui.dark ? 0xFF33364A : ui.accentSoft, 10) : null);
+            cells[i].setTextColor(on ? (ui.dark ? Color.WHITE : ui.text) : ui.text2);
+        }
+        sheetBody.removeAllViews();
+        if (tab == 1) mediaTab(sheetBody); else if (tab == 2) tvTab(sheetBody); else numbersTab(sheetBody);
+    }
+
+    /** CH rocker | 1-9, Pre-CH, 0, Teletext | List, Mute, Exit. */
+    private void numbersTab(LinearLayout body) {
+        LinearLayout row = ui.row();
+        row.setGravity(Gravity.TOP);
         LinearLayout ch = ui.column();
-        ch.setBackground(ui.round(ui.surface2, 26));
-        ch.setGravity(Gravity.CENTER_HORIZONTAL);
-        View chUp = sheetIcon(Icons.UP, "KEY_CHUP", "Channel up");
-        ch.addView(chUp, new LinearLayout.LayoutParams(-1, 0, 1));
-        TextView chl = ui.text("CH", 12, ui.text2, true);
+        ch.setBackground(ui.round(sheetKeyColour(), 12));
+        ch.addView(sheetIcon(Icons.UP, "KEY_CHUP", "Channel up"), new LinearLayout.LayoutParams(-1, 0, 1));
+        TextView chl = ui.text("CH", 11, ui.text2, true);
         chl.setGravity(Gravity.CENTER);
         ch.addView(chl, new LinearLayout.LayoutParams(-1, -2));
-        View chDown = sheetIcon(Icons.DOWN, "KEY_CHDOWN", "Channel down");
-        ch.addView(chDown, new LinearLayout.LayoutParams(-1, 0, 1));
-        mid.addView(ch, new LinearLayout.LayoutParams(ui.dp(52), ui.dp(4 * 30 + 3 * 6)));
+        ch.addView(sheetIcon(Icons.DOWN, "KEY_CHDOWN", "Channel down"), new LinearLayout.LayoutParams(-1, 0, 1));
+        row.addView(ch, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(numbersHeight())));
         LinearLayout nums = ui.column();
         String[][] n = {{"1", "KEY_1"}, {"2", "KEY_2"}, {"3", "KEY_3"}, {"4", "KEY_4"}, {"5", "KEY_5"}, {"6", "KEY_6"},
-                {"7", "KEY_7"}, {"8", "KEY_8"}, {"9", "KEY_9"}, {"PRE-CH", "KEY_PRECH"}, {"0", "KEY_0"}, {"TTX", "KEY_TTX_MIX"}};
-        for (int row = 0; row < 4; row++) {
+                {"7", "KEY_7"}, {"8", "KEY_8"}, {"9", "KEY_9"}, {"Pre-CH", "KEY_PRECH"}, {"0", "KEY_0"}, {"Teletext", "KEY_TTX_MIX"}};
+        String[] icons = {null, null, null, null, null, null, null, null, null, Icons.PRECH, null, Icons.TELETEXT};
+        for (int r = 0; r < 4; r++) {
             LinearLayout rr = ui.row();
-            for (int col = 0; col < 3; col++) {
-                String[] k = n[row * 3 + col];
-                rr.addView(sheetKey(k[0], null, k[1], k[0].length() > 1 ? 10 : 15), ui.margins(Ui.weight(1, ui.dp(30)), col == 0 ? 0 : 6, 0, 0, 0));
+            for (int c = 0; c < 3; c++) {
+                int i = r * 3 + c;
+                View k = icons[i] != null ? flatKey(null, icons[i], n[i][0], n[i][1]) : flatKey(n[i][0], null, n[i][0], n[i][1]);
+                rr.addView(k, ui.margins(new LinearLayout.LayoutParams(0, -1, 1), c == 0 ? 0 : 6, 0, 0, 0));
             }
-            nums.addView(rr, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(30)), 0, row == 0 ? 0 : 6, 0, 0));
+            nums.addView(rr, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(sheetKeyH)), 0, r == 0 ? 0 : 6, 0, 0));
         }
-        mid.addView(nums, ui.margins(new LinearLayout.LayoutParams(0, -2, 1), 8, 0, 8, 0));
+        row.addView(nums, ui.margins(new LinearLayout.LayoutParams(0, -2, 1), 8, 0, 8, 0));
         LinearLayout side = ui.column();
-        String[][] s = {{"List", Icons.LIST, "KEY_CH_LIST"}, {"Mute", Icons.MUTE, "KEY_MUTE"}, {"Exit", Icons.EXIT, "KEY_EXIT"}};
-        for (int i = 0; i < s.length; i++) side.addView(sheetKey(s[i][0], s[i][1], s[i][2], 11), ui.margins(new LinearLayout.LayoutParams(-1, 0, 1), 0, i == 0 ? 0 : 6, 0, 0));
-        mid.addView(side, new LinearLayout.LayoutParams(ui.dp(58), ui.dp(4 * 30 + 3 * 6)));
-        c.addView(mid, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 12, 0, 0));
+        String[][] sd = {{"List", Icons.LIST, "KEY_CH_LIST"}, {"Mute", Icons.MUTE, "KEY_MUTE"}, {"Exit", Icons.EXIT, "KEY_EXIT"}};
+        for (int i = 0; i < 3; i++) side.addView(flatKey(null, sd[i][1], sd[i][0], sd[i][2]), ui.margins(new LinearLayout.LayoutParams(-1, 0, 1), 0, i == 0 ? 0 : 6, 0, 0));
+        row.addView(side, new LinearLayout.LayoutParams(ui.dp(46), ui.dp(numbersHeight())));
+        body.addView(row, new LinearLayout.LayoutParams(-1, -2));
+    }
 
-        // The colour keys
+    /** The colour keys (dark keys with a coloured bar), then Subtitles, Rewind, Stop, Play, Pause, Fast-forward. */
+    private void mediaTab(LinearLayout body) {
         LinearLayout colours = ui.row();
-        int[][] col = {{0xFFE5484D}, {0xFF30A46C}, {0xFFF5C451}, {0xFF2F9BDB}};
-        String[] ck = {"KEY_RED", "KEY_GREEN", "KEY_YELLOW", "KEY_CYAN"};
-        String[] cn = {"Red", "Green", "Yellow", "Blue"};
+        int[] col = {0xFFE5484D, 0xFF30A46C, 0xFFF5C451, 0xFF2F9BDB};
+        String[] ck = {"KEY_RED", "KEY_GREEN", "KEY_YELLOW", "KEY_CYAN"}, cn = {"Red", "Green", "Yellow", "Blue"};
         for (int i = 0; i < 4; i++) {
-            View pill = new View(this);
-            pill.setBackground(new android.graphics.drawable.InsetDrawable(ui.pressable(col[i][0], 8), 0, ui.dp(12), 0, ui.dp(12)));
-            pill.setClickable(true);
-            pill.setContentDescription(cn[i]);
+            FrameLayout k = new FrameLayout(this);
+            k.setBackground(ui.pressable(sheetKeyColour(), 10));
+            View bar = new View(this);
+            bar.setBackground(ui.round(col[i], 2));
+            k.addView(bar, new FrameLayout.LayoutParams(ui.dp(26), ui.dp(4), Gravity.CENTER));
+            k.setClickable(true);
+            k.setContentDescription(cn[i]);
             String key = ck[i];
-            pill.setOnClickListener(v -> { send(key); tick(); });
-            colours.addView(pill, ui.margins(Ui.weight(1, ui.dp(40)), i == 0 ? 0 : 8, 0, 0, 0));
+            k.setOnClickListener(v -> { send(key); tick(); });
+            colours.addView(k, ui.margins(new LinearLayout.LayoutParams(0, -1, 1), i == 0 ? 0 : 6, 0, 0, 0));
         }
-        c.addView(colours, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(40)), 4, 2, 4, 0));
-
-        // Subtitles | Stop | Play | Pause
-        LinearLayout seg = ui.row();
-        seg.setBackground(ui.round(ui.surface2, 16));
-        seg.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
-        String[][] sg = {{"Subtitles", Icons.SUBTITLES, "SUBTITLES"}, {"Stop", Icons.STOP, "KEY_STOP"}, {"Play", Icons.PLAY, "KEY_PLAY"}, {"Pause", Icons.PAUSE, "KEY_PAUSE"}};
-        for (int i = 0; i < sg.length; i++) {
-            LinearLayout b = ui.row();
-            b.setGravity(Gravity.CENTER);
-            b.setBackground(ui.pressable(ui.surface2, 12));
-            boolean solid = sg[i][1].equals(Icons.PLAY) || sg[i][1].equals(Icons.PAUSE) || sg[i][1].equals(Icons.STOP);
-            b.addView(ui.icon(sg[i][1], ui.text, solid, 16));
-            TextView l = ui.text(sg[i][0], 12, ui.text2, true);
-            l.setPadding(ui.dp(6), 0, 0, 0);
-            if (i == 0) b.addView(l);
-            b.setClickable(true);
-            b.setContentDescription(sg[i][0]);
-            String key = sg[i][2];
-            b.setOnClickListener(v -> { if ("SUBTITLES".equals(key)) trackButton(true); else { send(key); tick(); } });
-            seg.addView(b, new LinearLayout.LayoutParams(0, ui.dp(40), i == 0 ? 1.6f : 1));
+        body.addView(colours, new LinearLayout.LayoutParams(-1, ui.dp(42)));
+        LinearLayout play = ui.row();
+        String[][] pb = {{"Subtitles", Icons.SUBTITLES, "SUBTITLES"}, {"Rewind", Icons.REWIND, "KEY_REWIND"}, {"Stop", Icons.STOP, "KEY_STOP"},
+                {"Play", Icons.PLAY, "KEY_PLAY"}, {"Pause", Icons.PAUSE, "KEY_PAUSE"}, {"Fast-forward", Icons.FORWARD, "KEY_FF"}};
+        for (int i = 0; i < pb.length; i++) {
+            LinearLayout k = ui.row();
+            k.setGravity(Gravity.CENTER);
+            k.setBackground(ui.pressable(sheetKeyColour(), 10));
+            boolean solid = pb[i][1].equals(Icons.PLAY) || pb[i][1].equals(Icons.PAUSE) || pb[i][1].equals(Icons.STOP);
+            k.addView(ui.icon(pb[i][1], ui.text, solid, 16));
+            if (i == 0) {
+                TextView l = ui.text("Subs", 11, ui.text2, true);
+                l.setPadding(ui.dp(4), 0, 0, 0);
+                k.addView(l);
+            }
+            k.setClickable(true);
+            k.setContentDescription(pb[i][0]);
+            String key = pb[i][2];
+            k.setOnClickListener(v -> { if ("SUBTITLES".equals(key)) trackButton(true); else { send(key); tick(); } });
+            play.addView(k, ui.margins(new LinearLayout.LayoutParams(0, -1, i == 0 ? 1.5f : 1), i == 0 ? 0 : 6, 0, 0, 0));
         }
-        c.addView(seg, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 14, 0, 0));
+        body.addView(play, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(42)), 0, 10, 0, 0));
+    }
 
-        // Swipe down on the handle (or on the sheet's first row of space) closes it; so does a tap on the handle.
-        float[] downY = {0};
-        grab.setOnTouchListener((v, e) -> {
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { downY[0] = e.getRawY(); return true; }
-            if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                float d = Math.max(0, e.getRawY() - downY[0]);
-                sheet.setTranslationY(d);
-                return true;
+    /** Source, Guide, Info and Menu in a 2×2 grid filling the height. */
+    private void tvTab(LinearLayout body) {
+        String[][] t = {{"Source", Icons.SOURCE, "KEY_SOURCE"}, {"Guide", Icons.GUIDE, "KEY_GUIDE"}, {"Info", Icons.INFO, "KEY_INFO"}, {"Menu", Icons.MENU, "KEY_MENU"}};
+        for (int r = 0; r < 2; r++) {
+            LinearLayout rr = ui.row();
+            for (int c = 0; c < 2; c++) {
+                String[] k = t[r * 2 + c];
+                LinearLayout b = ui.row();
+                b.setGravity(Gravity.CENTER);
+                b.setBackground(ui.pressable(sheetKeyColour(), 12));
+                b.addView(ui.icon(k[1], ui.text, false, 20));
+                TextView l = ui.text(k[0], 14, ui.text, true);
+                l.setPadding(ui.dp(8), 0, 0, 0);
+                b.addView(l);
+                b.setClickable(true);
+                b.setContentDescription(k[0]);
+                String key = k[2];
+                b.setOnClickListener(v -> { send(key); tick(); });
+                rr.addView(b, ui.margins(new LinearLayout.LayoutParams(0, -1, 1), c == 0 ? 0 : 8, 0, 0, 0));
             }
-            if (e.getActionMasked() == MotionEvent.ACTION_UP) {
-                float d = e.getRawY() - downY[0];
-                if (d > ui.dp(60) || d < ui.dp(6)) closeMoreSheet();
-                else sheet.animate().translationY(0).setDuration(150).start();
-            }
-            return true;
-        });
-
-        moreSheet = sheet;
-        padHolder.addView(sheet, new FrameLayout.LayoutParams(-1, -1));
-        updateMorePill(moreButton, true);
-        if (sheetMini != null) { sheetMini.setVisibility(View.VISIBLE); sheetMini.apply(); }
-        sheet.setTranslationY(ui.dp(400));
-        sheet.animate().translationY(0).setDuration(220).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+            body.addView(rr, ui.margins(new LinearLayout.LayoutParams(-1, 0, 1), 0, r == 0 ? 0 : 8, 0, 0));
+        }
     }
 
     private void closeMoreSheet() {
         View s = moreSheet;
         if (s == null) return;
         moreSheet = null;
-        s.animate().translationY(s.getHeight()).setDuration(180).withEndAction(() -> {
-            if (s.getParent() != null) ((ViewGroup) s.getParent()).removeView(s);
-        }).start();
+        if (s.getParent() != null) ((ViewGroup) s.getParent()).removeView(s);
+        if (padHolder != null) padHolder.setVisibility(View.VISIBLE);
+        if (sheetFiller != null && sheetFiller.getParent() != null) ((ViewGroup) sheetFiller.getParent()).removeView(sheetFiller);
+        sheetFiller = null;
         if (moreButton != null) updateMorePill(moreButton, false);
         if (sheetMini != null) sheetMini.setVisibility(View.GONE);
     }
 
-    /** A rounded-square key on the sheet: an icon over a small label, or a label alone (the numbers). */
-    private View sheetKey(String label, String svg, String key, float textSp) {
-        LinearLayout b = ui.column();
-        b.setGravity(Gravity.CENTER);
-        b.setBackground(ui.pressable(ui.surface2, 14));
-        if (svg != null) b.addView(ui.icon(svg, ui.text, false, 18));
-        TextView t = ui.text(label, svg != null ? 11 : textSp, svg != null ? ui.text2 : ui.text, svg == null);
-        t.setGravity(Gravity.CENTER);
-        if (svg != null) t.setPadding(0, ui.dp(3), 0, 0);
-        b.addView(t);
+    /** One key style for the whole sheet: a word, or an icon. Mute keeps its own toggle. */
+    private View flatKey(String label, String svg, String desc, String key) {
+        FrameLayout b = new FrameLayout(this);
+        b.setBackground(ui.pressable(sheetKeyColour(), 10));
+        if (svg != null) b.addView(ui.icon(svg, ui.text, false, 17), new FrameLayout.LayoutParams(ui.dp(17), ui.dp(17), Gravity.CENTER));
+        else {
+            TextView t = ui.text(label, 15, ui.text, true);
+            t.setGravity(Gravity.CENTER);
+            b.addView(t, new FrameLayout.LayoutParams(-1, -1));
+        }
         b.setClickable(true);
-        b.setContentDescription(label);
+        b.setContentDescription(desc);
         b.setOnClickListener(v -> { if ("KEY_MUTE".equals(key)) toggleMute(); else { send(key); tick(); } });
         return b;
     }
 
     private View sheetIcon(String svg, String key, String label) {
         FrameLayout f = new FrameLayout(this);
-        f.setBackground(ui.pressable(ui.surface2, 26));
-        f.addView(ui.icon(svg, ui.text, false, 20), new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
+        f.setBackground(ui.pressable(sheetKeyColour(), 12));
+        f.addView(ui.icon(svg, ui.text, false, 18), new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER));
         f.setClickable(true);
         f.setContentDescription(label);
         f.setOnClickListener(v -> { send(key); tick(); });
@@ -905,6 +963,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             if (lp != null) { lp.height = ui.dp(46); volumeRowView.setLayoutParams(lp); }
         }
         updateMouseCover();
+        updateWarmGyro();   // 0.23-beta.9
         paintStyleSwitch(padModes, m, ui);
         for (MiniPad mini : miniPads) mini.apply();
     }
@@ -2952,8 +3011,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private int tourStep;
 
     private static final String[][] TOUR = {
-        {"remote", "Touchpad and its styles", "The icons at the top pick the style: Touchpad (swipe = arrows, tap = OK), Arrows, Mouse (the phone is the TV's Bluetooth mouse) and Point (move the phone to point). The other corner: Invert scrolling and Left-handed. The small touchpad on Playing and Apps has two: Touchpad and Pointer; tap Pointer again to turn the gyro on or off (a green dot shows it's on)."},
-        {"remote", "More buttons", "Tap here, or swipe up, for Source, Guide, channels, numbers and the colour keys."},
+        {"remote", "Touchpad and its styles", "Pick a style with the icons at the top: Touchpad, Arrows, Mouse and Point. The other corner has Invert and Left-handed. The small pads on Playing and Apps have Touchpad and Pointer; tap Pointer again for the gyro."},
+        {"remote", "More buttons", "Tap here, or swipe up: Numbers (channels and digits), Media (colour keys and playback) and TV (Source, Guide, Info, Menu). Close is in the same place."},
         {"playing", "The skip bar", "Tap << or >> to skip. Drag the dot to skip further; the further you drag, the faster. It springs back when you let go."},
         {"apps", "Apps", "Continue where you left off, your recent and pinned apps, and every app on the TV. Hold a tile to change it."},
         {"", "Remote mode", "The phone's volume buttons and back gesture work the TV, and the screen stays on while you use it."},
@@ -3041,7 +3100,16 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             card.addView(title);
             text = ui.text("", 14, ui.text2, false);
             text.setLineSpacing(0, 1.2f);
-            card.addView(text);
+            // 0.23-beta.9: the words scroll (at most 35% of the screen); the count, title and buttons always show.
+            ScrollView body = new ScrollView(c) {
+                @Override protected void onMeasure(int w, int hh) {
+                    int max = Math.round(getResources().getDisplayMetrics().heightPixels * 0.35f);
+                    int mode = MeasureSpec.getMode(hh), size = MeasureSpec.getSize(hh);
+                    super.onMeasure(w, MeasureSpec.makeMeasureSpec(mode == MeasureSpec.UNSPECIFIED ? max : Math.min(max, size), MeasureSpec.AT_MOST));
+                }
+            };
+            body.addView(text);
+            card.addView(body, new LinearLayout.LayoutParams(-1, -2));
             LinearLayout b = ui.row();
             TextView skip = ui.text("Skip", 14, ui.text2, true);
             skip.setPadding(0, ui.dp(10), ui.dp(16), ui.dp(4));
@@ -3061,14 +3129,23 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             title.setText(t);
             text.setText(s);
             next.setText(n == of ? "Done" : "Next");
-            // The card goes where there's more room: under the window or above it.
+            // 0.23-beta.9: under the window or above it where the whole card fits; else over the window, 16dp in from
+            // the top or the bottom, whichever has more room. Never off the screen.
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) card.getLayoutParams();
-            int m = ui.dp(16);
+            int m = ui.dp(16), gap = ui.dp(12), H = getHeight();
             lp.leftMargin = m; lp.rightMargin = m;
-            float below = getHeight() - hole.bottom, above = hole.top;
-            if (hole.isEmpty()) { lp.gravity = Gravity.CENTER_VERTICAL; lp.topMargin = 0; lp.bottomMargin = 0; }
-            else if (below >= ui.dp(200) || below >= above) { lp.gravity = Gravity.TOP; lp.topMargin = (int) Math.min(hole.bottom + ui.dp(12), getHeight() - ui.dp(210)); lp.bottomMargin = 0; }
-            else { lp.gravity = Gravity.BOTTOM; lp.bottomMargin = (int) Math.min(getHeight() - hole.top + ui.dp(12), getHeight() - ui.dp(210)); lp.topMargin = 0; }
+            card.measure(MeasureSpec.makeMeasureSpec(Math.max(0, getWidth() - 2 * m), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            int ch = Math.min(card.getMeasuredHeight(), H - 2 * m);
+            float below = H - hole.bottom - gap - m, above = hole.top - gap - m;
+            lp.topMargin = 0; lp.bottomMargin = 0;
+            if (hole.isEmpty()) lp.gravity = Gravity.CENTER_VERTICAL;
+            else if (below >= ch && below >= above) { lp.gravity = Gravity.TOP; lp.topMargin = (int) (hole.bottom + gap); }
+            else if (above >= ch) { lp.gravity = Gravity.BOTTOM; lp.bottomMargin = (int) (H - hole.top + gap); }
+            else if (below >= ch) { lp.gravity = Gravity.TOP; lp.topMargin = (int) (hole.bottom + gap); }
+            else if (H - hole.bottom >= hole.top) { lp.gravity = Gravity.BOTTOM; lp.bottomMargin = m; }
+            else { lp.gravity = Gravity.TOP; lp.topMargin = m; }
+            lp.topMargin = Math.max(0, Math.min(lp.topMargin, H - ch - m));
+            lp.bottomMargin = Math.max(0, Math.min(lp.bottomMargin, H - ch - m));
             card.setLayoutParams(lp);
             invalidate();
         }
@@ -3529,7 +3606,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     // MARK: - Point mode: the phone's gyroscope moves the cursor while the thumb is on the pad
 
     private SensorManager sensors;
-    private boolean pointing;
+    private volatile boolean pointing;   // read by the sensor thread too
 
     // 0.23-beta.6: Point mode works like a laser pointer. The phone's gyroscope is read with gravity, so turning left
     // or right means turning around the real vertical however the phone is tilted or rolled in the hand, and tilting
@@ -3560,12 +3637,21 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (sensors == null) return;
         if (on && !pointing) {
             if (!startPointSensors()) return;
+            // The thumb landed: a fresh carry, and the first 150 ms are skipped (the touch itself nudges the phone).
+            synchronized (carryLock) { pointCarryX = pointCarryY = 0; }
+            ignoreUntil = android.os.SystemClock.elapsedRealtimeNanos() + 150_000_000L;
+            pointMoves.clear();
             pointing = true;
+            h.removeCallbacks(sendTick);
+            h.postDelayed(sendTick, SEND_MS);
             if (prefs.recentreOnTouch()) recentre();
         } else if (!on && pointing) {
             pointing = false;
-            pointGen++;   // moves still on their way are dropped: nothing lands with the click
-            if (!calibrating) stopPointSensors();
+            // 0.23-beta.9, on lift: the sender stops first, what wasn't sent yet is dropped, then the undo below.
+            h.removeCallbacks(sendTick);
+            pointGen++;
+            synchronized (carryLock) { pointCarryX = pointCarryY = 0; }
+            if (!calibrating && !warmWanted()) stopPointSensors();
             // 0.23-beta.8, click-lock: the last 100 ms before the thumb lifted are taken back, so the pointer is
             // where it was aimed when the lift (and the tap that clicks) began.
             long now = SystemClockNow();
@@ -3577,6 +3663,40 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     }
 
     private volatile int pointGen;
+
+    /**
+     * 0.23-beta.9: Point mode's moves go out at a steady 125 a second (one report each, split only over ±127), not one
+     * per gyro sample (up to 500 a second, which flooded the Bluetooth link). The sensor thread only adds to the carry.
+     */
+    private static final long SEND_MS = 8;
+    private final Object carryLock = new Object();
+
+    private final Runnable sendTick = new Runnable() {
+        @Override public void run() {
+            if (!pointing) return;
+            int mx, my, gen = pointGen;
+            synchronized (carryLock) {
+                mx = (int) pointCarryX; my = (int) pointCarryY;
+                pointCarryX -= mx; pointCarryY -= my;
+            }
+            if ((mx != 0 || my != 0) && gen == pointGen) { moveCursor(mx, my); rememberPointMove(mx, my); }
+            h.postDelayed(this, SEND_MS);
+        }
+    };
+
+    /**
+     * 0.23-beta.9, warm gyro: with Point chosen (the gyro on) and the app in front, the gyroscope and gravity stay on,
+     * so both are settled when the thumb lands. While the thumb is up nothing is sent or carried.
+     */
+    private boolean warmWanted() { return isResumed && "point".equals(prefs.padMode()); }
+
+    private void updateWarmGyro() {
+        if (sensors == null) return;
+        if (warmWanted()) startPointSensors();
+        else if (!pointing && !calibrating) stopPointSensors();
+    }
+
+    private volatile boolean pointSensorsOn;
     private volatile long ignoreUntil;
     private volatile float stillZone = (float) Math.toRadians(5f);
     /** The pointer's recent moves (uptime, dx, dy), for the click-lock. */
@@ -3588,29 +3708,30 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         while (!pointMoves.isEmpty() && now - pointMoves.peekFirst()[0] > 300) pointMoves.removeFirst();
     }
 
+    /** The settings are read again each time; the sensors are registered once and stay (warm) until stopped. */
     private boolean startPointSensors() {
         Sensor g = sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
         if (g == null) return false;
-        Sensor gr = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
-        if (gr == null) gr = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
-        lastGyroAt = 0; pointCarryX = pointCarryY = 0; haveUp = false;
         int st = prefs.steadiness();
         fYaw.steadiness(st); fPitch.steadiness(st);
-        fYaw.reset(); fPitch.reset();
         stillZone = (float) Math.toRadians(st == 1 ? 2f : st == 2 ? 3.5f : 5f);
-        ignoreUntil = android.os.SystemClock.elapsedRealtimeNanos() + 150_000_000L;
-        pointMoves.clear();
         countsPerRad = (float) (SCREEN_W / Math.toRadians(Math.max(8f, prefs.pointSpanDeg()))) * prefs.pointSensitivity() / 100f;
-        sensors.unregisterListener(gyro);
-        sensors.unregisterListener(gravityListener);
+        if (pointSensorsOn) return true;
+        Sensor gr = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
+        if (gr == null) gr = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        lastGyroAt = 0; haveUp = false;
+        synchronized (carryLock) { pointCarryX = pointCarryY = 0; }
+        fYaw.reset(); fPitch.reset();
         if (gr != null) sensors.registerListener(gravityListener, gr, SensorManager.SENSOR_DELAY_GAME, sensorHandler());
         sensors.registerListener(gyro, g, SensorManager.SENSOR_DELAY_FASTEST, sensorHandler());
+        pointSensorsOn = true;
         return true;
     }
 
     private void stopPointSensors() {
         sensors.unregisterListener(gyro);
         sensors.unregisterListener(gravityListener);
+        pointSensorsOn = false;
     }
 
     /** Which way is up, in the phone's own axes (smoothed gravity). */
@@ -3629,7 +3750,6 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         private final float[] u = new float[3], pt = new float[3], r = new float[3];
 
         @Override public void onSensorChanged(SensorEvent e) {
-            if (!pointing && !calibrating) return;
             long at = e.timestamp;
             float dt = lastGyroAt == 0 ? 0 : (at - lastGyroAt) / 1e9f;
             lastGyroAt = at;
@@ -3659,9 +3779,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 yaw = wz;
                 pitch = wx;
             }
-            if (calibrating) { calYawDeg += (float) Math.toDegrees(yaw * dt); return; }
+            if (calibrating) { calYawDeg += (float) Math.toDegrees(yaw * dt); return; }   // raw yaw, no gain
             yaw = fYaw.filter(yaw, dt);
             pitch = fPitch.filter(pitch, dt);
+            // 0.23-beta.9: with the thumb up (warm gyro), the filter and gravity keep up, but nothing is carried.
+            if (!pointing) return;
             // 0.23-beta.8: the first 150 ms after the thumb lands are skipped (the touch itself nudges the phone).
             if (at < ignoreUntil) return;
             float rate = (float) Math.hypot(yaw, pitch);
@@ -3669,14 +3791,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             float scale = Math.max(0f, Math.min(1f, (rate - stillZone * 0.5f) / stillZone));
             scale = scale * scale * (3 - 2 * scale);
             if (scale <= 0) return;
-            float boost = 1f + 0.35f * Math.max(0f, Math.min(1f, (rate - 1.2f) / 2f));   // fast flicks only
-            pointCarryX += -yaw * dt * countsPerRad * boost * scale;
-            pointCarryY += -pitch * dt * countsPerRad * boost * scale;
-            int mx = (int) pointCarryX, my = (int) pointCarryY;
-            if (mx != 0 || my != 0) {
-                pointCarryX -= mx; pointCarryY -= my;
-                int gen = pointGen;
-                h.post(() -> { if (gen == pointGen) { moveCursor(mx, my); rememberPointMove(mx, my); } });
+            // 0.23-beta.9: precise when slow: ×0.55 up to 0.15 rad/s (about 9°/s), rising smoothly to ×1 at 0.7 rad/s
+            // (about 40°/s), then the mild flick boost up to ×1.35 from 3.2 rad/s.
+            float t = Math.max(0f, Math.min(1f, (rate - 0.15f) / 0.55f));
+            float gain = 0.55f + 0.45f * t * t * (3 - 2 * t);
+            float boost = 1f + 0.35f * Math.max(0f, Math.min(1f, (rate - 1.2f) / 2f));
+            float k = dt * countsPerRad * scale * gain * boost;
+            synchronized (carryLock) {   // the sender (125 a second) takes the whole counts from here
+                pointCarryX += -yaw * k;
+                pointCarryY += -pitch * k;
             }
         }
         @Override public void onAccuracyChanged(Sensor s, int a) {}
@@ -3715,7 +3838,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         calYawDeg = 0;
         startPointSensors();
         float[] left = {0};
-        Runnable end = () -> { calibrating = false; if (!pointing) stopPointSensors(); };
+        Runnable end = () -> { calibrating = false; if (!pointing && !warmWanted()) stopPointSensors(); };
         new AlertDialog.Builder(this).setTitle("Calibrate pointing (1 of 2)")
                 .setMessage("Hold the phone as you point with it. Point its top at the LEFT edge of the TV picture, then tap Next.")
                 .setPositiveButton("Next", (d, w) -> {
@@ -3931,6 +4054,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         hid.start(btPermitted());
         tv.forgetInputChannel();   // asked again each time the app opens
         updateShakeWatch();
+        updateWarmGyro();
         try { registerReceiver(bluetoothState, new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)); } catch (RuntimeException ignored) {}
         h.removeCallbacks(autoPoll);
         h.postDelayed(autoPoll, 1500);
@@ -3940,6 +4064,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         super.onPause();
         tv.releaseHeld();   // 0.23-beta.5: nothing stays held on the TV when the app goes away
         isResumed = false;
+        setPointing(false);
+        updateWarmGyro();   // 0.23-beta.9: the warm gyro rests while the app is away
         shown = false;
         lastShown = System.currentTimeMillis();
         prefs.leftAt(System.currentTimeMillis());

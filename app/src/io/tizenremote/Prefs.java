@@ -122,6 +122,10 @@ final class Prefs {
     /** Point sensitivity in percent (100 = the calibrated span). */
     int pointSensitivity() { return p.getInt("pointSensitivity", 100); }
     void pointSensitivity(int v) { p.edit().putInt("pointSensitivity", v).apply(); }
+    /** 0.23-beta.9: the More buttons tab last used: 0 Numbers, 1 Media, 2 TV. */
+    int moreTab() { return Math.max(0, Math.min(2, p.getInt("moreTab", 0))); }
+    void moreTab(int t) { p.edit().putInt("moreTab", t).apply(); }
+
     /** 0.23-beta.8: Point mode's steadiness against the hand's tremor: 1 low, 2 medium, 3 high (the default). */
     int steadiness() { return p.getInt("steadiness", 3); }
     void steadiness(int v) { p.edit().putInt("steadiness", v).apply(); }

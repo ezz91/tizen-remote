@@ -70,7 +70,10 @@ final class Icons {
     // 0.23-beta.7
     static final String INVERT = "M8 4v16 M4 8l4-4 4 4 M16 20V4 M12 16l4 4 4-4";
     static final String HAND = "M8 13V5.5a1.5 1.5 0 0 1 3 0V12 M11 11V4.5a1.5 1.5 0 0 1 3 0V12 M14 11.5V6a1.5 1.5 0 0 1 3 0v8a6 6 0 0 1-6 6h-1a5 5 0 0 1-4-2l-2.6-3.9a1.5 1.5 0 0 1 2.5-1.6L8 15";
-    static final String PEN = "M4 20h4L19 9l-4-4L4 16z M14 6l4 4";
+    // 0.23-beta.9
+    static final String PRECH = "M9 14L4 9l5-5 M4 9h11a5 5 0 0 1 0 10h-3";
+    static final String TELETEXT = "M4 5h16v14H4z M7 9h10 M7 12h10 M7 15h6";
+    static final String PEN ="M4 20h4L19 9l-4-4L4 16z M14 6l4 4";
 
     /** An icon in the given colour, stroked (filled for solid shapes such as play and pause). */
     static Drawable of(String svg, int color, boolean fill) {

@@ -1,5 +1,25 @@
 # Tizen Remote: changes
 
+## 0.23-beta.9 (1 December 2026)
+
+- More buttons, redesigned: one raised card in place of the pad, with Numbers | Media | TV at its top (the last one
+  used opens next time). Its height is always the Numbers tab's, so the Close pill under it and the touchpad under
+  that stay put when switching tabs. Numbers: a tall CH rocker, the number pad (1–9, Pre-CH, 0, Teletext) and List,
+  Mute, Exit. Media: the four colour keys (dark keys with a coloured bar) and Subtitles, Rewind, Stop, Play, Pause,
+  Fast-forward. TV: Source, Guide, Info and Menu, 2×2. One key style throughout; Close stays at the bottom. The
+  touchpad under it takes all the room left (at least 140; on a small screen the number keys shrink to 24 first).
+
+- Point mode sends at a steady rate: the gyro only adds to the carry, and a sender sends what's there 125 times a
+  second (one report each, split only over ±127, the rest carried). It used to send one report per gyro sample, up to
+  500 a second. On lift the sender stops first, what wasn't sent is dropped, then the 100 ms undo.
+- Point mode is more precise when slow: ×0.55 up to about 9°/s, rising smoothly to ×1 at about 40°/s, then the mild
+  flick boost (up to ×1.35). Applied after the tremor zone; calibration still measures the raw turn.
+- Warm gyro: with Point chosen and the app in front, the gyroscope and gravity stay on, so they're settled when the
+  thumb lands; with the thumb up nothing is sent or carried. Off when the app goes to the background, the style
+  changes or the gyro is turned off. The first 150 ms after the thumb lands are still skipped.
+- Tour: the card's words scroll (at most 35% of the screen) with the count, title, Skip and Next always on screen,
+  and the card is never placed off-screen (over a tall highlight, 16dp in from the top or bottom). Step 1 is shorter.
+
 ## 0.23-beta.8 (1 December 2026)
 
 Fixes from the beta.7 test. Untested on the TV.
