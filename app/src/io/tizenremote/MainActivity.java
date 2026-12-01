@@ -1177,8 +1177,6 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         nowSync.setText("Sync");
         nowSync.setTextSize(10);
         nowSync.setTextColor(ui.text3);
-        nowSync.setOnCheckedChangeListener((v, on) -> { prefs.set("sync:" + NUVIO, on); if (on) updateNowCard(); });
-        seekRow.addView(nowSync, ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 0, 0, 0));
         nowSeekRow = seekRow;
         nowBarBox.addView(seekRow, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
         LinearLayout skipRow = ui.row();
@@ -1188,7 +1186,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         skipRow.addView(skipButton(Icons.FORWARD, "Skip forward", "KEY_RIGHT"), sq(36));
         nowSkipRow = skipRow;
         nowBarBox.addView(skipRow, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
-        info.addView(nowBarBox, new LinearLayout.LayoutParams(-1, ui.dp(40)));
+        // 0.23-beta.13: Sync sits beside the box. On: the position bar. Off: the skip slider, no times, no jumps.
+        LinearLayout barLine = ui.row();
+        barLine.addView(nowBarBox, new LinearLayout.LayoutParams(0, ui.dp(40), 1));
+        barLine.addView(nowSync, ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 0, 0, 0));
+        info.addView(barLine, new LinearLayout.LayoutParams(-1, ui.dp(40)));
         card.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
         skipBox = card;
         p.addView(card, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, 0));
@@ -1261,12 +1263,13 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private void updateNowCard() {
         if (nowTitle == null) return;
         org.json.JSONObject d = nowData;
-        boolean nuvio = d != null;
-        nowSeekRow.setVisibility(nuvio ? View.VISIBLE : View.GONE);
-        nowSkipRow.setVisibility(nuvio ? View.GONE : View.VISIBLE);
+        boolean nuvio = d != null, sync = prefs.getBool("sync:" + NUVIO, true);
+        nowSeekRow.setVisibility(nuvio && sync ? View.VISIBLE : View.GONE);
+        nowSkipRow.setVisibility(nuvio && sync ? View.GONE : View.VISIBLE);
+        nowSync.setVisibility(nuvio ? View.VISIBLE : View.GONE);
         nowSync.setOnCheckedChangeListener(null);
-        nowSync.setChecked(prefs.getBool("sync:" + NUVIO, true));
-        nowSync.setOnCheckedChangeListener((v, on) -> { prefs.set("sync:" + NUVIO, on); if (on) updateNowBar(); });
+        nowSync.setChecked(sync);
+        nowSync.setOnCheckedChangeListener((v, on) -> { prefs.set("sync:" + NUVIO, on); tick(); updateNowCard(); });
         if (nuvio) {
             String t = d.isNull("title") ? "" : d.optString("title", "");
             String sub = d.isNull("subtitle") ? "" : d.optString("subtitle", "");
@@ -1315,7 +1318,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private final class SeekBarView extends View {
         long pos, dur;
         boolean dragging;
-        private float dragX;
+        private float dragX, downX, grab;
         private final android.graphics.Paint track = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
                 fill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
                 knob = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
@@ -1347,13 +1350,23 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         @Override public boolean onTouchEvent(MotionEvent e) {
             if (dur <= 0) return false;
             switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
+                case MotionEvent.ACTION_DOWN: {
+                    // 0.23-beta.13: only a touch on (or near) the thumb can move it.
+                    float thumb = pad() + (getWidth() - 2 * pad()) * Math.max(0f, Math.min(1f, pos / (float) dur));
+                    if (Math.abs(e.getX() - thumb) > ui.dp(28)) return false;
                     getParent().requestDisallowInterceptTouchEvent(true);
-                    dragging = true; dragX = e.getX(); invalidate(); return true;
+                    downX = e.getX(); grab = thumb; dragging = false;
+                    return true;
+                }
                 case MotionEvent.ACTION_MOVE:
-                    dragX = e.getX(); invalidate(); return true;
+                    if (!dragging && Math.abs(e.getX() - downX) < ui.dp(8)) return true;
+                    dragging = true;
+                    dragX = grab + (e.getX() - downX);
+                    invalidate();
+                    return true;
                 case MotionEvent.ACTION_UP: {
-                    long to = at(e.getX());
+                    if (!dragging) return true;   // a tap: no jump
+                    long to = at(dragX);
                     dragging = false;
                     try { tv.nuvioTell(new org.json.JSONObject().put("t", "seek").put("positionMs", to)); } catch (Exception ignored) {}
                     tick();
@@ -2696,8 +2709,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** Switches in the accent colour. */
     private void accentSwitch(Switch s) {
         int[][] st = {{android.R.attr.state_checked}, {}};
-        s.setThumbTintList(new android.content.res.ColorStateList(st, new int[]{ui.accent, ui.dark ? 0xFFBDBDC2 : 0xFFFFFFFF}));
-        s.setTrackTintList(new android.content.res.ColorStateList(st, new int[]{Ui.alpha(ui.accent, 0x88), ui.dark ? 0xFF3A3A40 : 0xFFC7C7CC}));
+        s.setThumbTintList(new android.content.res.ColorStateList(st, new int[]{Color.WHITE, ui.dark ? 0xFF8E8E93 : 0xFFFFFFFF}));
+        s.setTrackTintList(new android.content.res.ColorStateList(st, new int[]{ui.accent, ui.dark ? 0xFF48484F : 0xFFC7C7CC}));
+        s.setTrackTintMode(android.graphics.PorterDuff.Mode.SRC_IN);   // 0.23-beta.13: the track's full colour, not faded
     }
 
     /**

@@ -1,5 +1,13 @@
 # Tizen Remote: changes
 
+## 0.23-beta.13 (1 December 2026)
+
+- Playing with Nuvio, Sync off: the bar becomes the skip slider (« », and the dot that rests in the middle: drag it
+  to skip further, it springs back). No position, no times, nothing sent to jump. Sync sits beside the bar.
+- Sync on: a tap on the bar no longer jumps. Only the thumb can be dragged (a move under 8dp counts as nothing), the
+  time shows in a bubble, and the jump is sent when you let go.
+- Switches are plain to see: on is a white knob on the accent colour, off a grey knob on a grey track.
+
 ## 0.23-beta.12 (1 December 2026)
 
 Fixes from the beta.11 test. Untested on the TV.
