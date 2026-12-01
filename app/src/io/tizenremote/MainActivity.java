@@ -232,8 +232,13 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
         Views.HoldFrame power = new Views.HoldFrame(this, ui, 22, new int[]{1500, 3000}, new Views.Hold() {
             public void tap() {
-                if (tv.state() == Tv.State.OFF) wakeUp();
-                else toast("Hold to turn the TV off");
+                // 0.23-beta.12: the remote can still think it's connected after the TV went off (it stays connected
+                // in the background since beta.6), so a tap asks the TV itself before saying "hold".
+                if (!tv.connected()) { wakeUp(); return; }
+                tv.powerState(st -> {
+                    if ("on".equalsIgnoreCase(st)) toast("Hold to turn the TV off");
+                    else { tv.log("Power: the TV says " + (st == null ? "nothing (off)" : st) + ": waking it"); tv.disconnect(); wakeUp(); }
+                });
             }
             public void stage(int n) {
                 tick();
@@ -315,11 +320,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         remotePage.setVisibility("remote".equals(id) ? View.VISIBLE : View.GONE);
         playingPage.setVisibility("playing".equals(id) ? View.VISIBLE : View.GONE);
         appsPage.setVisibility("apps".equals(id) ? View.VISIBLE : View.GONE);
-        if ("apps".equals(id) && appsDirty && tileGrid != null) refreshApps(prefs.tiles());
-        if (!"apps".equals(id) && searching && appsSearch != null) { appsSearch.clearFocus(); setSearching(false); }
+        // 0.23-beta.12: each part on its own; one that fails is logged, and the tab still changes.
+        try { if ("apps".equals(id) && appsDirty && tileGrid != null) refreshApps(prefs.tiles()); }
+        catch (RuntimeException e) { tv.log("Apps couldn't be drawn: " + e); }
+        try { if (!"apps".equals(id) && searching && appsSearch != null) { appsSearch.clearFocus(); setSearching(false); } }
+        catch (RuntimeException e) { tv.log("search: " + e); }
         // 0.23-beta.8: on Playing, an input guess is checked against Nuvio's link.
-        if ("playing".equals(id) && nowOnTv.startsWith("input:") && tv != null && tv.connected()) inputOrNuvio(nowOnTv);
-        updateNowWatch();   // 0.23-beta.11
+        try { if ("playing".equals(id) && nowOnTv.startsWith("input:") && tv != null && tv.connected()) inputOrNuvio(nowOnTv); }
+        catch (RuntimeException e) { tv.log("Playing check: " + e); }
+        try { updateNowWatch(); } catch (RuntimeException e) { tv.log("Nuvio link: " + e); }   // 0.23-beta.11
         for (LinearLayout cell : tabViews) {
             String[] t = (String[]) cell.getTag();
             boolean on = t[0].equals(id);
@@ -1091,6 +1100,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             volumeBar.level = v;
             volumeBar.invalidate();
             volumeLabel.setVisibility(v < 0 ? View.VISIBLE : View.GONE);
+            updateVolumeLabel();
             volumeNumber.setText(v < 0 ? "" : String.valueOf(v));
         });
         // 0.23-beta.2: and whether the sound is off (UPnP GetMute); when the TV doesn't say, the phone's own count stays.
@@ -1543,7 +1553,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (prefs.miniPad()) {
             wrap.addView(s, new LinearLayout.LayoutParams(-1, 0, 1));
             appsMini = new MiniPad();
-            wrap.addView(appsMini, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(110)), 0, 10, 0, 0));
+            wrap.addView(appsMini, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(170)), 0, 10, 0, 0));   // 0.23-beta.12
         } else {
             wrap.addView(s, new LinearLayout.LayoutParams(-1, -1));
         }
@@ -1979,6 +1989,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** A tile: the app's own icon on the left (a screen or a game controller for the inputs), its name on the right. */
     private View tileView(String entry, int index, boolean quick) {
         String id = idOf(entry), name = nameOf(entry);
+        // 0.23-beta.12: an app saved without a name (the TV's list had none): the TV's name for it, a known one, or its id.
+        if (!id.isEmpty() && !id.startsWith("input:") && (name.trim().isEmpty() || name.equals(id))) name = appName(id);
         // An input still called "HDMI n": the TV's own name for it, where it has one (a console's, over HDMI-CEC).
         if (id.startsWith("input:") && name.replace(" ", "").equalsIgnoreCase("HDMI" + id.substring(6))) {
             try { String n = tv.inputName(Integer.parseInt(id.substring(6))); if (!n.isEmpty()) name = n; } catch (NumberFormatException ignored) {}
@@ -2053,8 +2065,31 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         t.setClickable(true);
         t.setContentDescription(name);
         t.setOnClickListener(v -> { tick(); if (id.isEmpty()) showAllApps(index); else open(entry); });
-        t.setOnLongClickListener(v -> { tick(); if (quick && !id.isEmpty()) tileMenu(index, id); else showAllApps(index); return true; });
+        t.setOnLongClickListener(v -> {
+            tick();
+            if (quick && !id.isEmpty()) tileMenu(index, id);
+            else if (!quick && index >= 3) pinMenu(index, id);   // 0.23-beta.12: Change or Unpin
+            else showAllApps(index);
+            return true;
+        });
         return t;
+    }
+
+    /** An app's name: the TV's list, the remote's list of known apps, else its id. */
+    private String appName(String id) {
+        for (Tv.App a : tv.apps()) if (a.id.equals(id) && a.name != null && !a.name.trim().isEmpty()) return a.name;
+        for (String[] k : Tv.KNOWN_APPS) if (k[0].equals(id) || k.length > 2 && k[2].equals(id)) return k[1];
+        return id;
+    }
+
+    /** 0.23-beta.12: holding a pinned tile: change it, or unpin it (an app that's gone from the TV, say). */
+    private void pinMenu(int index, String id) {
+        boolean gone = !tv.apps().isEmpty() && !id.startsWith("input:") && appName(id).equals(id);
+        new AlertDialog.Builder(this).setTitle(gone ? "Not on the TV any more?" : null)
+                .setItems(new String[]{"Change app", "Unpin"}, (d, which) -> {
+                    if (which == 0) showAllApps(index);
+                    else { prefs.tile(index, ""); refreshTiles(); toast("Unpinned"); }
+                }).show();
     }
 
     /** 0.23-beta.7: holding a top tile: change it, rename it, or go back to the TV's own name. */
@@ -2830,19 +2865,28 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     // MARK: - Power, wake and the sleep timer
 
     private void wakeUp() {
-        if (tv.mac().isEmpty()) { toast("The TV is off. Turn it on once with its remote so the phone learns how to wake it."); return; }
+        if (tv.macs().isEmpty()) { toast("The TV is off. Turn it on once with its remote so the phone learns how to wake it."); return; }
         toast("Turning the TV on…");
         tvSub.setText("Turning on…");
+        h.removeCallbacks(wakeHint);
+        h.postDelayed(wakeHint, 15_000);   // 0.23-beta.12: a hint if nothing has answered after 15 s
         tv.wake(ok -> {
+            h.removeCallbacks(wakeHint);
             if (!ok) {
                 tvSub.setText("");
                 toast("The TV didn't wake up. Check “Power On with Mobile” is on in the TV's settings.");
                 return;
             }
+            toast("TV is on");
             launchHomeWhenConnected = true;
             tv.connect();
         });
     }
+
+    private final Runnable wakeHint = () -> {
+        if (tv.connected()) return;
+        Toast.makeText(this, "If it doesn't turn on, enable Power On with Mobile in the TV's settings (General > External Device Manager or Network > Expert Settings).", Toast.LENGTH_LONG).show();
+    };
 
     private boolean launchHomeWhenConnected;
 
@@ -3390,7 +3434,21 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     // MARK: - The TV's events
 
+    /** 0.23-beta.12: with the TV off the bar says so, rather than an empty "VOLUME". */
+    private void updateVolumeLabel() {
+        if (volumeLabel == null) return;
+        boolean off = tv.state() == Tv.State.OFF;
+        volumeLabel.setText(off ? "TV off" : "VOLUME");
+        if (off && volumeBar != null) {
+            volumeBar.level = -1;
+            volumeBar.invalidate();
+            volumeLabel.setVisibility(View.VISIBLE);
+            if (volumeNumber != null) volumeNumber.setText("");
+        }
+    }
+
     @Override public void onState(Tv.State s, String detail) {
+        updateVolumeLabel();
         updateSub();
         if (setupPanel != null && setupStatus != null) {
             if (s == Tv.State.WAITING_FOR_ALLOW) { setupStatus.setText("On the TV, choose “Allow” with its remote."); showAllowStep(); }

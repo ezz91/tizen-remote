@@ -1,5 +1,24 @@
 # Tizen Remote: changes
 
+## 0.23-beta.12 (1 December 2026)
+
+Fixes from the beta.11 test. Untested on the TV.
+
+- Crash going from Playing to Apps: leaving Playing closed the Nuvio link on the main thread, and closing a WebSocket
+  writes a last frame to the network, which Android refuses on the main thread (the app was stopped). It's closed
+  in the background now. The tab switch also catches a failure in any one part and writes it to the Connection log.
+- Power couldn't turn the TV on: a tap woke the TV only when the remote already knew it was off, but since beta.6
+  it stays connected in the background, so after the TV went off it often still looked connected and the tap only
+  said "Hold to turn the TV off". Now a tap asks the TV itself and wakes it unless it's really on. Waking is
+  sturdier: every MAC the TV has given (Wi-Fi and wired, from its own server and IP Control, kept while it's on), to
+  the Wi-Fi's own broadcast, 255.255.255.255, the TV's network and the TV itself, ports 9 and 7, every 300 ms for 4 s
+  then every second, with Wi-Fi's multicast lock held; the Connection log lists the MACs and addresses. "TV is on"
+  when it answers; after 15 s a hint about Power On with Mobile.
+- Apps: the touchpad is 170 tall, with the list scrolling above it.
+- Pinned tiles saved without a name show the TV's name for the app, a known one, or its id; holding one offers
+  Change app and Unpin.
+- With the TV off the volume bar says "TV off" instead of an empty "VOLUME".
+
 ## 0.23-beta.11 (1 December 2026)
 
 With Nuvio build `NuvioTV-Tizen-1.5.2-titles-tracks-click-3.wgt`. Untested on the TV.

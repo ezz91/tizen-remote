@@ -24,4 +24,4 @@ What it does: `TIZEN-REMOTE.md`. What changed per version: `CHANGELOG.md`. Build
 
 - Never connect to the TV or phone from here. The owner installs the APK and sends screenshots of the in-app Connection
   log. Write log lines that say plainly what happened ("Wake: …", "TV input now: …", "refused …").
-- Current version 0.23-beta.11 (1 Dec 2026). Versions count from 0.x until a stable 1.0; betas are untested builds. Open tests are in the reference doc's Open items.
+- Current version 0.23-beta.12 (1 Dec 2026). Versions count from 0.x until a stable 1.0; betas are untested builds. Open tests are in the reference doc's Open items.

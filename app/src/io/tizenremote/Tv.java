@@ -258,6 +258,7 @@ final class Tv {
         if (!name.isEmpty()) e.putString("name", name.replace("[TV] ", ""));
         if (d != null) {
             if (!d.optString("wifiMac").isEmpty()) e.putString("mac", d.optString("wifiMac"));
+            rememberMacs(d, e);
             if (!d.optString("modelName").isEmpty()) e.putString("model", d.optString("modelName"));
             if (!d.optString("networkType").isEmpty()) e.putString("netType", d.optString("networkType"));
             if (!d.optString("id").isEmpty()) e.putString("id", d.optString("id"));
@@ -854,7 +855,9 @@ final class Tv {
         nuvioNow = listener;
         if (on == nuvioWatching) return;
         nuvioWatching = on;
-        if (!on) { Ws w = nuvioWatchWs; nuvioWatchWs = null; if (w != null) w.close(); return; }
+        // 0.23-beta.12: closed off the main thread. Ws.close() writes a close frame, and network I/O on the main thread
+        // throws (NetworkOnMainThreadException): leaving Playing with the link open crashed the app.
+        if (!on) { Ws w = nuvioWatchWs; nuvioWatchWs = null; if (w != null) net.execute(w::close); return; }
         watchLane.execute(this::watchLoop);
     }
 
@@ -1035,6 +1038,7 @@ final class Tv {
         background.execute(() -> {
             JSONObject r = rpc(h, "getTVStates", new JSONObject(), 2500);
             JSONObject res = r == null ? null : r.optJSONObject("result");
+            if (res != null) { SharedPreferences.Editor e = prefs.edit(); rememberMacs(res, e); e.apply(); }   // 0.23-beta.12
             main.post(() -> done.done(res));
         });
     }
@@ -1291,10 +1295,61 @@ final class Tv {
     // MARK: - Power
 
     /** Turns the TV on over Wi-Fi (its "Power On with Mobile" setting), then connects once it answers. */
+    /** 0.23-beta.12: every MAC the TV has told us (Wi-Fi and wired), kept for waking it. */
+    List<String> macs() {
+        List<String> out = new ArrayList<>();
+        for (String m : (mac() + "," + prefs.getString("macs", "")).split(",")) {
+            String hex = m.replaceAll("[^0-9A-Fa-f]", "").toUpperCase(java.util.Locale.ROOT);
+            if (hex.length() == 12 && !out.contains(hex)) out.add(hex);
+        }
+        return out;
+    }
+
+    /** Any value under a key with "mac" in its name (wifiMac, ethernetMac, MAC…) that looks like a MAC address. */
+    void rememberMacs(JSONObject o, SharedPreferences.Editor e) {
+        if (o == null) return;
+        List<String> known = new ArrayList<>(java.util.Arrays.asList(prefs.getString("macs", "").split(",")));
+        known.remove("");
+        boolean changed = false;
+        for (java.util.Iterator<String> it = o.keys(); it.hasNext(); ) {
+            String k = it.next();
+            if (!k.toLowerCase(java.util.Locale.ROOT).contains("mac")) continue;
+            String hex = o.optString(k).replaceAll("[^0-9A-Fa-f]", "").toUpperCase(java.util.Locale.ROOT);
+            if (hex.length() == 12 && !hex.equals("000000000000") && !known.contains(hex)) { known.add(hex); changed = true; }
+        }
+        if (changed) e.putString("macs", String.join(",", known));
+    }
+
+    /** 0.23-beta.12: the TV's power from its own server ("on", "standby"), or null when it doesn't answer. */
+    void powerState(Callback<String> cb) {
+        String h = host();
+        side.execute(() -> {
+            JSONObject info = h.isEmpty() ? null : info(h, 1500);
+            JSONObject d = info == null ? null : info.optJSONObject("device");
+            String st = info == null ? null : d == null ? "on" : d.optString("PowerState", "on");
+            main.post(() -> cb.done(st));
+        });
+    }
+
     void wake(Callback<Boolean> done) {
         String mac = mac();
         String h = host();
+        List<String> allMacs = macs();
         side.execute(() -> {
+            // 0.23-beta.12: a burst first (every 300 ms for 4 s) to every address and every MAC we know, with Wi-Fi's
+            // multicast lock held (some phones drop broadcasts without it), then the rounds below.
+            android.net.wifi.WifiManager.MulticastLock lock = null;
+            try {
+                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) { lock = wm.createMulticastLock("tizenremote-wake"); lock.setReferenceCounted(false); lock.acquire(); }
+            } catch (RuntimeException ignored) {}
+            List<String> targets = wakeTargets(h);
+            log("Wake: MAC " + String.join(", ", allMacs) + " to " + String.join(", ", targets) + " on ports 9 and 7");
+            long burst = System.currentTimeMillis();
+            while (System.currentTimeMillis() - burst < 4000) {
+                for (String m : allMacs) sendMagic(m, targets);
+                try { Thread.sleep(300); } catch (InterruptedException e) { break; }
+            }
             // 1.21: after a long sleep the TV's Wi-Fi only listens now and then: a packet every second for up to
             // 30 seconds (was every 3 s for 20 s), and if the old address stays silent, the TV is looked for again
             // by its Wi-Fi address (the router may have given it a new one while it was off).
@@ -1307,7 +1362,7 @@ final class Tv {
             long start = System.currentTimeMillis();
             while (!up && System.currentTimeMillis() - start < 30_000) {
                 long round = System.currentTimeMillis();
-                sent |= sendMagic(mac, at);
+                for (String m : allMacs) sent |= sendMagic(m, wakeTargets(at));
                 JSONObject info = info(at, 900);
                 if (info == null && !looked && round - start >= 15_000) {
                     looked = true;
@@ -1326,13 +1381,43 @@ final class Tv {
                 long rest = 1000 - (System.currentTimeMillis() - round);
                 if (!up && rest > 0) try { Thread.sleep(rest); } catch (InterruptedException e) { break; }
             }
+            try { if (lock != null) lock.release(); } catch (RuntimeException ignored) {}
             log("Wake: " + (up ? "the TV is on" : sent ? "no answer in 30 s" : "couldn't send"));
             boolean ok = up;
             main.post(() -> done.done(ok));
         });
     }
 
+    /** Where the packets go: the Wi-Fi's own broadcast (from DHCP), 255.255.255.255, the TV's /24 broadcast and the TV. */
+    private List<String> wakeTargets(String host) {
+        List<String> t = new ArrayList<>();
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            android.net.DhcpInfo dh = wm == null ? null : wm.getDhcpInfo();
+            if (dh != null && dh.ipAddress != 0 && dh.netmask != 0) {
+                int b = (dh.ipAddress & dh.netmask) | ~dh.netmask;
+                t.add((b & 0xFF) + "." + (b >> 8 & 0xFF) + "." + (b >> 16 & 0xFF) + "." + (b >>> 24 & 0xFF));
+            }
+        } catch (RuntimeException ignored) {}
+        if (!t.contains("255.255.255.255")) t.add("255.255.255.255");
+        int dot = host.lastIndexOf('.');
+        if (dot > 0) {
+            String b24 = host.substring(0, dot) + ".255";
+            if (!t.contains(b24)) t.add(b24);
+            t.add(host);
+        }
+        return t;
+    }
+
     static boolean sendMagic(String mac, String host) {
+        List<String> targets = new ArrayList<>();
+        targets.add("255.255.255.255");
+        int dot = host.lastIndexOf('.');
+        if (dot > 0) { targets.add(host.substring(0, dot) + ".255"); targets.add(host); }
+        return sendMagic(mac, targets);
+    }
+
+    static boolean sendMagic(String mac, List<String> targets) {
         String hex = mac.replaceAll("[^0-9A-Fa-f]", "");
         if (hex.length() != 12) return false;
         byte[] m = new byte[6];
@@ -1340,19 +1425,17 @@ final class Tv {
         byte[] packet = new byte[6 + 16 * 6];
         for (int i = 0; i < 6; i++) packet[i] = (byte) 0xFF;
         for (int i = 0; i < 16; i++) System.arraycopy(m, 0, packet, 6 + i * 6, 6);
+        boolean any = false;
         try (DatagramSocket s = new DatagramSocket()) {
             s.setBroadcast(true);
-            List<String> targets = new ArrayList<>();
-            targets.add("255.255.255.255");
-            int dot = host.lastIndexOf('.');
-            if (dot > 0) { targets.add(host.substring(0, dot) + ".255"); targets.add(host); }
             for (String t : targets) for (int port : new int[]{9, 7}) {
-                s.send(new DatagramPacket(packet, packet.length, InetAddress.getByName(t), port));
+                try { s.send(new DatagramPacket(packet, packet.length, InetAddress.getByName(t), port)); any = true; }
+                catch (IOException ignored) {}   // one address refusing doesn't stop the others
             }
-            return true;
         } catch (IOException e) {
-            return false;
+            return any;
         }
+        return any;
     }
 
     // MARK: - Finding the TV
