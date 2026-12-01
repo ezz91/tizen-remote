@@ -1802,6 +1802,22 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
         c = card(p, "Help");
         action(c, "Replay tour", "The short tour of the remote", null, () -> { closePanel(settingsPanel); startTour(); });
+        // 0.23-beta.4: does the TV let our Nuvio build and the phone talk (the app-to-app channel)? Nuvio open on the TV.
+        action(c, "Test Nuvio link", "With Nuvio open on the TV: asks it what it's showing", null, () -> {
+            if (tv.host().isEmpty()) { toast("Pick a TV first"); return; }
+            toast("Asking Nuvio…");
+            tv.nuvioLinkTest((why, pong) -> {
+                String msg;
+                if (pong != null) {
+                    String screen = pong.optString("screen", ""), shown = pong.isNull("title") ? "" : pong.optString("title", "");
+                    msg = "Nuvio link works: " + (screen.isEmpty() ? "?" : screen) + " · " + (shown.isEmpty() ? "no title" : shown)
+                            + (pong.has("v") ? "\n(Nuvio " + pong.optString("v") + ")" : "");
+                } else {
+                    msg = "Nuvio link doesn't work: " + why + "\n\nThe details are in the Connection log.";
+                }
+                new AlertDialog.Builder(this).setTitle("Nuvio link").setMessage(msg).setPositiveButton("OK", null).show();
+            });
+        });
         action(c, "Connection log", "What the TV answered, for testing", null, () -> {
             TextView t = ui.text(tv.logText().isEmpty() ? "Nothing yet." : tv.logText(), 11, ui.text2, false);
             t.setTypeface(Typeface.MONOSPACE);

@@ -729,6 +729,90 @@ final class Tv {
         }
     }
 
+    // MARK: - 0.23-beta.4: the Nuvio link test (Samsung's app-to-app channel, the one Multiscreen apps use)
+
+    static final String NUVIO_CHANNEL = "io.tizenremote.nuvio";
+
+    /**
+     * Joins the channel our Nuvio build opens on the TV (ws://127.0.0.1:8001 from inside it), sends {"t":"ping"} and
+     * waits 5 s for {"t":"pong",…}. done(null, the pong) or done(the reason it failed, null); every step is logged.
+     */
+    void nuvioLinkTest(java.util.function.BiConsumer<String, JSONObject> done) {
+        String h = host();
+        side.execute(() -> {
+            String why = null;
+            JSONObject pong = null;
+            java.util.concurrent.LinkedBlockingQueue<JSONObject> in = new java.util.concurrent.LinkedBlockingQueue<>();
+            Ws.Listener l = new Ws.Listener() {
+                public void onText(String text) {
+                    log("Nuvio link: got " + (text.length() > 300 ? text.substring(0, 300) + "…" : text));
+                    try { in.offer(new JSONObject(text)); } catch (Exception ignored) {}
+                }
+                public void onClosed(String why2) { in.offer(new JSONObject()); }
+            };
+            String path = "/api/v2/channels/" + NUVIO_CHANNEL + "?name=" + enc(Ws.b64(NAME.getBytes(StandardCharsets.UTF_8)));
+            Ws w = null;
+            String fail = "";
+            for (int port2 : new int[]{8001, 8002}) {
+                try { w = Ws.open(h, port2, path, port2 == 8002, 4000, l); log("Nuvio link: channel open on " + port2); break; }
+                catch (IOException e) { fail += " " + port2 + ": " + e.getMessage(); log("Nuvio link: can't connect on " + port2 + ": " + e.getMessage()); }
+            }
+            if (w == null) {
+                why = "Can't connect to the TV's channel (" + fail.trim() + ")";
+            } else {
+                try {
+                    long end = System.currentTimeMillis() + 5000;
+                    boolean greeted = false, sent = false;
+                    while (why == null && pong == null) {
+                        long left = end - System.currentTimeMillis();
+                        JSONObject m = left <= 0 ? null : in.poll(Math.min(left, sent ? left : 1500), TimeUnit.MILLISECONDS);
+                        if (m == null && !sent) {
+                            // No greeting yet: ping anyway (some firmware greets late or not at all).
+                            sent = true;
+                        } else if (m == null) {
+                            why = greeted ? "No reply from Nuvio within 5 s (is our Nuvio build open on the TV?)"
+                                    : "The TV opened the channel but said nothing within 5 s";
+                            break;
+                        } else if (m.length() == 0) {
+                            why = "The TV closed the channel";
+                            break;
+                        } else {
+                            String ev = m.optString("event");
+                            if (ev.startsWith("ms.channel.unauthorized") || ev.equals("ms.error")) {
+                                why = "The TV refused (" + ev + (m.has("data") ? ": " + m.opt("data") : "") + ")";
+                                break;
+                            }
+                            if (ev.equals("ms.channel.connect")) { greeted = true; sent = true; }
+                            else if (ev.equals("nuvio")) {
+                                Object d = m.opt("data");
+                                JSONObject data = d instanceof JSONObject ? (JSONObject) d : null;
+                                if (d instanceof String) { try { data = new JSONObject((String) d); } catch (Exception ignored) {} }
+                                if (data != null && "pong".equals(data.optString("t"))) { pong = data; break; }
+                                continue;
+                            } else continue;
+                        }
+                        if (sent && (greeted || m == null)) {
+                            JSONObject msg = new JSONObject().put("method", "ms.channel.emit").put("params",
+                                    new JSONObject().put("event", "nuvio").put("data", new JSONObject().put("t", "ping").toString()).put("to", "broadcast"));
+                            log("Nuvio link: ping sent");
+                            if (!w.send(msg.toString())) { why = "The channel closed before the ping went out"; break; }
+                            end = System.currentTimeMillis() + 5000;
+                            greeted = true;
+                        }
+                    }
+                } catch (Exception e) {
+                    why = "Link test failed: " + e;
+                } finally {
+                    w.close();
+                }
+            }
+            log("Nuvio link: " + (pong != null ? "works: " + pong : why));
+            String r = why;
+            JSONObject p = pong;
+            main.post(() -> done.accept(r, p));
+        });
+    }
+
     // MARK: - IP Control (the TV's "IP Remote" setting)
 
     /**

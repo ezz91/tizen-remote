@@ -1,5 +1,14 @@
 # Tizen Remote: changes
 
+## 0.23-beta.4 (1 December 2026)
+
+- Settings > Help > Test Nuvio link: with our Nuvio build `NuvioTV-Tizen-1.5.2-titles-tracks-click.wgt` open on the
+  TV, the remote joins Samsung's app-to-app channel `io.tizenremote.nuvio` (ws on port 8001, then wss on 8002), sends
+  a ping and shows "Nuvio link works: <screen> · <title>", or why not (can't connect, the TV refused, no reply within
+  5 s). Every step goes in the Connection log ("Nuvio link: …"). Only a test: nothing else uses the link yet.
+- The same Nuvio build makes the pointer click and hover everywhere in Nuvio (player controls and menus, sources,
+  details), not only on its Home screen.
+
 ## 0.23-beta.3 (1 December 2026)
 
 - Subtitles and Audio in Nuvio: with "On the TV" showing Nuvio TV, Subtitles sends Red and Audio sends Green, which
