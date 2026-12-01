@@ -442,8 +442,15 @@ final class Tv {
             }
             synchronized (pending) {
                 pending.add(new Object[]{System.currentTimeMillis(), s});
-                while (pending.size() > 20) pending.removeFirst();
+                // Over 20: the oldest that isn't a Release goes (a Release must always reach the TV, 0.23-beta.5).
+                while (pending.size() > 20) {
+                    Object[] drop = null;
+                    for (Object[] q : pending) if (!isRelease((String) q[1])) { drop = q; break; }
+                    if (drop == null) break;
+                    pending.remove(drop);
+                }
             }
+            if (isRelease(s)) log("queued until the connection is back: " + describe(o));
             if (!host().isEmpty() && state != State.CONNECTING && state != State.WAITING_FOR_ALLOW) main.post(this::connect);
             return;
         }
@@ -451,15 +458,17 @@ final class Tv {
     }
 
     /**
-     * 1.22: only a plain key press or typed text waits for the connection. A held key (Press, Release), a mouse move,
-     * Power and an input key are dropped: sent seconds late they could leave a key stuck, or turn the TV off or change
-     * its input after you had moved on.
+     * 1.22: only a plain key press or typed text waits for the connection. A Press, a mouse move, Power and an input
+     * key are dropped: sent seconds late they could turn the TV off or change its input after you had moved on.
+     * 0.23-beta.5: a Release always waits, however long, and is always sent: dropped, it left the TV holding the key
+     * (OK repeating by itself after the finger was up).
      */
     private static boolean replayable(JSONObject o) {
         JSONObject p = o.optJSONObject("params");
         if (p == null || !"ms.remote.control".equals(o.optString("method"))) return false;
         String type = p.optString("TypeOfRemote");
         if ("SendInputString".equals(type) || "SendInputEnd".equals(type)) return true;
+        if ("SendRemoteKey".equals(type) && "Release".equals(p.optString("Cmd"))) return true;
         if (!"SendRemoteKey".equals(type) || !"Click".equals(p.optString("Cmd"))) return false;
         String key = p.optString("DataOfCmd");
         return !key.equals("KEY_POWER") && !key.equals("KEY_POWEROFF") && !key.startsWith("KEY_HDMI");
@@ -478,7 +487,7 @@ final class Tv {
         long now = System.currentTimeMillis();
         List<String> out = new ArrayList<>();
         synchronized (pending) {
-            for (Object[] o : pending) if (now - (Long) o[0] < 6000) out.add((String) o[1]);
+            for (Object[] o : pending) if (now - (Long) o[0] < 6000 || isRelease((String) o[1])) out.add((String) o[1]);
             pending.clear();
         }
         if (!out.isEmpty()) log("sent " + out.size() + " held while reconnecting");
@@ -495,8 +504,18 @@ final class Tv {
     }
 
     void key(String key) { send(remote("SendRemoteKey", "Cmd", "Click", "DataOfCmd", key, "Option", "false")); }
-    void press(String key) { send(remote("SendRemoteKey", "Cmd", "Press", "DataOfCmd", key, "Option", "false")); }
-    void release(String key) { send(remote("SendRemoteKey", "Cmd", "Release", "DataOfCmd", key, "Option", "false")); }
+    void press(String key) { held.add(key); send(remote("SendRemoteKey", "Cmd", "Press", "DataOfCmd", key, "Option", "false")); }
+    void release(String key) { held.remove(key); send(remote("SendRemoteKey", "Cmd", "Release", "DataOfCmd", key, "Option", "false")); }
+
+    /** 0.23-beta.5: keys pressed and not yet released (a held OK), so leaving the app can let them go. */
+    private final java.util.Set<String> held = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Releases every key still held (the app going to the background, a touch cancelled). */
+    void releaseHeld() {
+        for (String k : new ArrayList<>(held)) { log("released on leaving: " + k); release(k); }
+    }
+
+    private static boolean isRelease(String json) { return json.contains("\"Cmd\":\"Release\""); }
 
     /** The whole text of the TV's search box, as typed so far. */
     void text(String text) {

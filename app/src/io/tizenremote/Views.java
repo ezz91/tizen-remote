@@ -185,6 +185,8 @@ final class Views {
         void scroll(int vertical, int sideways);
         void tick();
         void strongTick();
+        /** 0.23-beta.5: the finger left the pad (lifted, or the touch was cancelled). */
+        default void lifted() {}
     }
 
     /**
@@ -258,8 +260,16 @@ final class Views {
         private boolean inSideways(float x, float y) { return y >= getHeight() - bottomStrip(); }
         private float scrollStep() { return ui.dp(22); }
 
+        /**
+         * 0.23-beta.5: a still finger holds only in Mouse mode, after 0.9 s (was 0.5 s, and 0.6 s in Point mode, where
+         * the thumb rests on the pad by design and held OK by itself). "Nothing" in Settings turns it off.
+         */
+        boolean holdNothing;
+        private static final long HOLD_MS = 900;
+        private boolean holdAllowed() { return !point && !holdNothing; }
+
         private final Runnable startHold = () -> {
-            if (kind == MOVE && !moved && !this.twoFingers && !(point && phoneMoved)) { holding = true; m.hold(true); m.strongTick(); invalidate(); }
+            if (holdAllowed() && kind == MOVE && !moved && !this.twoFingers) { holding = true; m.hold(true); m.strongTick(); invalidate(); }
         };
 
         private final Runnable fling = new Runnable() {
@@ -304,7 +314,7 @@ final class Views {
                     downAt = lastAt = SystemClock.uptimeMillis();
                     moved = false; holding = false; accScroll = 0; carryX = carryY = 0; twoFingers = false; phoneMoved = false;
                     kind = inVertical(x, y) ? VERTICAL : inSideways(x, y) ? SIDEWAYS : MOVE;
-                    if (kind == MOVE) h.postDelayed(startHold, point ? 600 : 500);
+                    if (kind == MOVE && holdAllowed()) h.postDelayed(startHold, HOLD_MS);
                     if (kind == MOVE && point) m.pointing(true);
                     getParent().requestDisallowInterceptTouchEvent(true);
                     invalidate();
@@ -348,7 +358,7 @@ final class Views {
                         if (!holding && Math.hypot(x - restX, y - restY) > ui.dp(4)) {
                             restX = x; restY = y;
                             h.removeCallbacks(startHold);
-                            if (!moved) h.postDelayed(startHold, 500);
+                            if (!moved && holdAllowed()) h.postDelayed(startHold, HOLD_MS);
                         }
                         if (moved) {
                             float g = gain((float) Math.hypot(dx, dy) / dt);
@@ -384,6 +394,7 @@ final class Views {
                     } else if (holding) { m.hold(false); holding = false; }
                     else if (up && kind == MOVE && !moved && now - downAt < 300) { m.click(); m.tick(); }
                     if (up && kind == VERTICAL && moved && now - lastAt < 60 && Math.abs(velocity) > 6) h.post(fling);
+                    m.lifted();
                     fingerX = fingerY = -1;
                     invalidate();
                     return true;
@@ -397,6 +408,7 @@ final class Views {
             h.removeCallbacksAndMessages(null);
             if (holding) { m.hold(false); holding = false; }
             if (point) m.pointing(false);
+            m.lifted();
         }
 
         @Override protected void onDraw(Canvas c) {

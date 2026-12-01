@@ -100,6 +100,8 @@ final class Prefs {
 
     /** What a still half second on the mouse pad does: hold OK, as the TV's remote does (true), or hold the button to drag. */
     boolean mouseHoldOk() { return p.getBoolean("mouseHoldOk", true); }
+    /** 0.23-beta.5: a still finger does nothing at all ("Nothing" in Settings > Holding still). */
+    boolean holdNothing() { return p.getBoolean("holdNothing", false); }
 
     /** 1 slow, 2 normal, 3 fast. */
     int mouseSpeed() { return p.getInt("mouseSpeed", 2); }

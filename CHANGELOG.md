@@ -1,5 +1,17 @@
 # Tizen Remote: changes
 
+## 0.23-beta.5 (1 December 2026)
+
+Fixes for the pointer clicking and moving by itself (beta.4 test, with the -click Nuvio build).
+
+- Point mode never holds OK: the thumb rests on the pad by design, and a slow start held OK on the TV, which repeated
+  it on whatever was under the pointer. In Mouse mode a still finger holds after 0.9 s (was 0.5 s). Settings >
+  Holding still has a third choice, Nothing.
+- A held key's Release is never dropped: while the connection is down it waits and goes out as soon as it's back
+  (1.22 dropped it, and the TV kept OK held, repeating after the finger was up). Keys still held are released when
+  the app goes to the background. Presses and other keys keep 1.22's rule (not sent late).
+- Edge scroll stops the moment the finger lifts (it used to go on for up to 60 steps).
+
 ## 0.23-beta.4 (1 December 2026)
 
 - Settings > Help > Test Nuvio link: with our Nuvio build `NuvioTV-Tizen-1.5.2-titles-tracks-click.wgt` open on the

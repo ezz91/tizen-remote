@@ -355,6 +355,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         mousePad = new Views.MousePad(this, ui, mouse);
         mousePad.leftHanded = prefs.leftHanded();
         mousePad.speed = prefs.mouseSpeed();
+        mousePad.holdNothing = prefs.holdNothing();
         padHolder.addView(mousePad, new FrameLayout.LayoutParams(-1, -1));
         padHolder.addView(mouseCover(), new FrameLayout.LayoutParams(-1, -1));
         padModes = ui.row();
@@ -1655,6 +1656,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             padBox.setBackground(ui.outlined(ui.dark ? 0xFF18181C : 0xFFFFFFFF, 22, ui.line));
             Views.MousePad kp = new Views.MousePad(this, ui, mouse);
             kp.speed = prefs.mouseSpeed();
+            kp.holdNothing = prefs.holdNothing();
             kp.leftHanded = prefs.leftHanded();
             kp.hint = "Mouse: slide to move, tap to click";
             padBox.addView(kp, new FrameLayout.LayoutParams(-1, -1));
@@ -1781,8 +1783,13 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         pick(c, "Touchpad speed", null, speeds, speedValues, prefs.touchSpeed(), v -> { prefs.touchSpeed(v); touchpad.speed = v; });
         pick(c, "Mouse speed", null, speeds, speedValues, prefs.mouseSpeed(), v -> { prefs.mouseSpeed(v); mousePad.speed = v; });
         pick(c, "Point speed", "Moving the phone", speeds, speedValues, prefs.pointSpeed(), v -> prefs.pointSpeed(v));
-        pick(c, "Holding still", "On the mouse pad",
-                new String[]{"Holds OK", "Drags"}, new int[]{1, 0}, prefs.mouseHoldOk() ? 1 : 0, v -> prefs.set("mouseHoldOk", v == 1));
+        pick(c, "Holding still", "On the mouse pad, 1 s (Mouse mode only)",
+                new String[]{"Holds OK", "Drags", "Nothing"}, new int[]{1, 0, 2},
+                prefs.holdNothing() ? 2 : prefs.mouseHoldOk() ? 1 : 0, v -> {
+                    prefs.set("holdNothing", v == 2);
+                    if (v != 2) prefs.set("mouseHoldOk", v == 1);
+                    mousePad.holdNothing = v == 2;
+                });
         toggle(c, "Invert scrolling", null, prefs.invertScroll(), on -> { prefs.set("invertScroll", on); updateInvertButton(); });
         toggle(c, "Edge scroll", "Cursor kept at the screen's edge scrolls", prefs.edgeScroll(), on -> prefs.set("edgeScroll", on));
         toggle(c, "Switch by itself", "Mouse for Free My TV, Nuvio, the browser", prefs.autoMouse(), on -> { prefs.set("autoMouse", on); autoApp = ""; });
@@ -2834,6 +2841,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         }
         public void tick() { MainActivity.this.tick(); }
         public void strongTick() { Views.strongTick(root, prefs.vibration()); }
+        // 0.23-beta.5: edge scroll stops when the finger lifts (it used to go on for up to 60 steps after).
+        public void lifted() { endEdgeScroll(); }
     };
 
     private boolean btPermitted() {
@@ -3321,6 +3330,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     @Override protected void onPause() {
         super.onPause();
+        tv.releaseHeld();   // 0.23-beta.5: nothing stays held on the TV when the app goes away
         isResumed = false;
         shown = false;
         lastShown = System.currentTimeMillis();
