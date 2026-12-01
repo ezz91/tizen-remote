@@ -588,7 +588,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             b.setClickable(true);
             b.setContentDescription(sg[i][0]);
             String key = sg[i][2];
-            b.setOnClickListener(v -> { if ("SUBTITLES".equals(key)) trackButton(); else { send(key); tick(); } });
+            b.setOnClickListener(v -> { if ("SUBTITLES".equals(key)) trackButton(true); else { send(key); tick(); } });
             seg.addView(b, new LinearLayout.LayoutParams(0, ui.dp(40), i == 0 ? 1.6f : 1));
         }
         c.addView(seg, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 14, 0, 0));
@@ -840,7 +840,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         // 0.23: the big pause in the middle, Subtitles and Audio either side.
         LinearLayout big = ui.row();
         big.setGravity(Gravity.CENTER);
-        subsButton = roundAction(Icons.SUBTITLES, "Subtitles", this::trackButton);
+        subsButton = roundAction(Icons.SUBTITLES, "Subtitles", () -> trackButton(true));
         big.addView(subsButton, sq(64));
         FrameLayout play = new FrameLayout(this);
         play.setBackground(ui.pressable(ui.dark ? 0xFFF5F5F7 : 0xFF1C1C1E, 58));
@@ -850,7 +850,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         play.setContentDescription("Pause or play");
         play.setOnClickListener(v -> playPause());
         big.addView(play, ui.margins(sq(116), 26, 0, 26, 0));
-        audioButton = roundAction(Icons.AUDIO, "Audio", this::trackButton);
+        audioButton = roundAction(Icons.AUDIO, "Audio", () -> trackButton(false));
         big.addView(audioButton, sq(64));
         p.addView(big, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 18, 0, 0));
         LinearLayout labels = ui.row();
@@ -936,12 +936,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     /**
      * 0.23-beta.2: Subtitles and Audio. KEY_CAPTION opens the TV's own caption settings on Tizen, so it's never sent.
-     * No app here takes a key for its subtitle or audio menu (Nuvio has those menus but only on screen), so both open
-     * the player's controls (the Show key) to pick the track there.
+     * In Nuvio (our patched build) Red and Green open its subtitle and audio menus. Other apps take no key for those
+     * menus, so there both open the player's controls (the Show key) to pick the track there.
      */
-    private void trackButton() {
+    private void trackButton(boolean subtitles) {
         tick();
         if (!tv.connected()) { notSent(); return; }
+        // 0.23-beta.3: our Nuvio build (NuvioTV-Tizen-1.5.2-titles-tracks) opens its own subtitle menu on Red and its
+        // audio menu on Green (a second press closes it).
+        if (NUVIO.equals(nowOnTv)) { tv.key(subtitles ? "KEY_RED" : "KEY_GREEN"); return; }
         tv.key("KEY_UP");
         setControlsShown(true);
         long now = SystemClockNow();
@@ -949,6 +952,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     }
 
     private long trackHintAt;
+    private static final String NUVIO = "NuvioTV001.NuvioTV";
 
     /** On an HDMI input there's no player to ask: Subtitles and Audio grey out (the pause button stays). */
     private void updatePlayingButtons() {

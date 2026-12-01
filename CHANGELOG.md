@@ -1,5 +1,12 @@
 # Tizen Remote: changes
 
+## 0.23-beta.3 (1 December 2026)
+
+- Subtitles and Audio in Nuvio: with "On the TV" showing Nuvio TV, Subtitles sends Red and Audio sends Green, which
+  our Nuvio build `NuvioTV-Tizen-1.5.2-titles-tracks.wgt` turns into its own subtitle and audio-track menus (a second
+  press closes the menu, as Back does). More buttons' Subtitles does the same. Other apps keep opening the player's
+  controls. Needs that Nuvio build on the TV; with an older one, Red and Green do nothing in Nuvio.
+
 ## 0.23-beta.2 (1 December 2026)
 
 Fixes from the first test of 0.23-beta.1. Untested on the TV.
