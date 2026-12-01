@@ -29,7 +29,38 @@ final class Hid {
 
     interface Listener { void onHidState(State s); }
 
-    private static final byte KEYBOARD = 1, MOUSE = 2;
+    private static final byte KEYBOARD = 1, MOUSE = 2, SYSTEM = 3, CONSUMER = 4;
+
+    /**
+     * 0.23-beta.15: Bluetooth wake. Two more collections, after the mouse (and keyboard): Generic Desktop System Control
+     * (report 3: Power Down, Sleep, Wake Up as bits) and Consumer Control (report 4: one 16-bit usage, Power is 0x30).
+     * Settings > Bluetooth wake turns them off again, in case the TV stops taking the mouse with them.
+     */
+    private static final byte[] WAKE = bytes(
+        0x05, 0x01, 0x09, 0x80, 0xA1, 0x01, 0x85, 0x03,
+        0x19, 0x81, 0x29, 0x83, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x81, 0x02,
+        0x95, 0x05, 0x81, 0x01,
+        0xC0,
+        0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x04,
+        0x15, 0x00, 0x26, 0xFF, 0x03, 0x19, 0x00, 0x2A, 0xFF, 0x03, 0x75, 0x10, 0x95, 0x01, 0x81, 0x00,
+        0xC0);
+
+    boolean btWake() { return prefs.getBoolean("btWake", true); }
+
+    void btWake(boolean on, boolean permitted) {
+        prefs.edit().putBoolean("btWake", on).apply();
+        stop();
+        start(permitted);
+    }
+
+    private byte[] descriptor() {
+        byte[] base = keyboard() ? DESCRIPTOR : DESCRIPTOR_MOUSE;
+        if (!btWake()) return base;
+        byte[] out = new byte[base.length + WAKE.length];
+        System.arraycopy(base, 0, out, 0, base.length);
+        System.arraycopy(WAKE, 0, out, base.length, WAKE.length);
+        return out;
+    }
 
     /** A keyboard (report 1) and a mouse with a wheel and sideways scrolling (report 2). */
     private static final byte[] DESCRIPTOR = bytes(
@@ -189,7 +220,7 @@ final class Hid {
         BluetoothHidDeviceAppSdpSettings sdp = new BluetoothHidDeviceAppSdpSettings(
                 Tv.NAME, keyboard() ? "Mouse and keyboard" : "Mouse", "Tizen Remote",
                 keyboard() ? BluetoothHidDevice.SUBCLASS1_COMBO : BluetoothHidDevice.SUBCLASS1_MOUSE,
-                keyboard() ? DESCRIPTOR : DESCRIPTOR_MOUSE);
+                descriptor());
         try {
             boolean ok = hid.registerApp(sdp, null, null, executor, new BluetoothHidDevice.Callback() {
                 @Override public void onAppStatusChanged(BluetoothDevice device, boolean reg) {
@@ -203,6 +234,7 @@ final class Hid {
                         tv = device;
                         prefs.edit().putString(tvKey, device.getAddress()).apply();
                         set(State.CONNECTED);
+                        if (wakeUntil > System.currentTimeMillis()) main.postDelayed(Hid.this::sendWake, 300);
                     } else if (s == BluetoothProfile.STATE_DISCONNECTED) {
                         if (device.equals(tv)) tv = null;
                         if (registered) {
@@ -251,6 +283,38 @@ final class Hid {
             }
             if (target != null) hid.connect(target);
         } catch (SecurityException ignored) {}
+    }
+
+    // MARK: - 0.23-beta.15: Bluetooth wake
+
+    private volatile long wakeUntil;
+    private volatile java.util.function.Consumer<String> wakeLog;
+
+    /** Asks the TV to connect (it may while in standby), then sends System Wake Up and Consumer Power. */
+    void wake(java.util.function.Consumer<String> log) {
+        wakeLog = log;
+        if (!btWake()) { log.accept("Bluetooth wake: off in Settings"); return; }
+        if (hid == null || !registered) { log.accept("Bluetooth wake: the phone isn't set up as the TV's mouse (" + state + ")"); return; }
+        wakeUntil = System.currentTimeMillis() + 20_000;
+        if (tv != null) { log.accept("Bluetooth wake: connected already, sending"); sendWake(); return; }
+        log.accept("Bluetooth wake: asking the TV to connect");
+        reconnect();
+    }
+
+    private void sendWake() {
+        BluetoothDevice d = tv;
+        java.util.function.Consumer<String> log = wakeLog;
+        if (hid == null || d == null) return;
+        wakeUntil = 0;
+        try {
+            boolean a = hid.sendReport(d, SYSTEM, new byte[]{0x04});
+            main.postDelayed(() -> { try { hid.sendReport(d, SYSTEM, new byte[]{0x00}); } catch (RuntimeException ignored) {} }, 100);
+            boolean b = hid.sendReport(d, CONSUMER, new byte[]{0x30, 0x00});
+            main.postDelayed(() -> { try { hid.sendReport(d, CONSUMER, new byte[]{0x00, 0x00}); } catch (RuntimeException ignored) {} }, 150);
+            if (log != null) log.accept("Bluetooth wake: System Wake Up " + (a ? "sent" : "refused") + ", Power " + (b ? "sent" : "refused"));
+        } catch (RuntimeException e) {
+            if (log != null) log.accept("Bluetooth wake: " + e);
+        }
     }
 
     // MARK: - Mouse

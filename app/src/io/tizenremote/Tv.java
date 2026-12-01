@@ -1320,6 +1320,64 @@ final class Tv {
         if (changed) e.putString("macs", String.join(",", known));
     }
 
+    /** 0.23-beta.15: IP Control's power-on (port 1516, with the token we hold); logged, whatever the TV answers. */
+    void ipControlPowerOn(Callback<Boolean> done) {
+        String h = host();
+        side.execute(() -> {
+            boolean ok = false;
+            if (!hasIpControl()) log("IP Control power-on: not paired (Settings > Instant inputs)");
+            else {
+                JSONObject r = null;
+                try { r = rpc(h, "powerControl", new JSONObject().put("powerState", "powerOn"), 3000); } catch (Exception ignored) {}
+                ok = r != null && r.has("result");
+                log("IP Control power-on: " + (r == null ? "no answer (the TV's IP Control is off while it's off)" : r.toString()));
+            }
+            boolean res = ok;
+            main.post(() -> done.done(res));
+        });
+    }
+
+    /** Waits up to ms for the TV to answer as on (its own server, not in standby). */
+    void waitForOn(int ms, Callback<Boolean> done) {
+        String h = host();
+        side.execute(() -> {
+            long end = System.currentTimeMillis() + ms;
+            boolean up = false;
+            while (!up && System.currentTimeMillis() < end) {
+                JSONObject info = info(h, 900);
+                JSONObject d = info == null ? null : info.optJSONObject("device");
+                up = info != null && (d == null || !"standby".equalsIgnoreCase(d.optString("PowerState")));
+                if (!up) try { Thread.sleep(700); } catch (InterruptedException e) { break; }
+            }
+            boolean res = up;
+            main.post(() -> done.done(res));
+        });
+    }
+
+    /** Only the network wake (the burst), for the Wake test. */
+    void networkWakeOnly(Callback<Boolean> done) {
+        String h = host();
+        List<String> macs = macs();
+        side.execute(() -> {
+            android.net.wifi.WifiManager.MulticastLock lock = null;
+            try {
+                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) { lock = wm.createMulticastLock("tizenremote-wake"); lock.setReferenceCounted(false); lock.acquire(); }
+            } catch (RuntimeException ignored) {}
+            List<String> targets = wakeTargets(h);
+            android.net.Network wifi = wifiNetwork();
+            log("Wake test (network): MAC " + String.join(", ", macs) + ", " + (wifi != null ? "over Wi-Fi" : "Wi-Fi network not found"));
+            int ok = 0;
+            for (int round = 0; round < 14; round++) {
+                for (String m : macs) ok += sendMagic(m, targets, wifi, round == 0 ? this::log : null)[0];
+                try { Thread.sleep(300); } catch (InterruptedException e) { break; }
+            }
+            try { if (lock != null) lock.release(); } catch (RuntimeException ignored) {}
+            boolean res = ok > 0;
+            main.post(() -> done.done(res));
+        });
+    }
+
     /** 0.23-beta.12: the TV's power from its own server ("on", "standby"), or null when it doesn't answer. */
     void powerState(Callback<String> cb) {
         String h = host();
@@ -1344,12 +1402,20 @@ final class Tv {
                 if (wm != null) { lock = wm.createMulticastLock("tizenremote-wake"); lock.setReferenceCounted(false); lock.acquire(); }
             } catch (RuntimeException ignored) {}
             List<String> targets = wakeTargets(h);
-            log("Wake: MAC " + String.join(", ", allMacs) + " to " + String.join(", ", targets) + " on ports 9 and 7");
+            android.net.Network wifi = wifiNetwork();
+            log("Wake: MAC " + String.join(", ", allMacs) + " to " + String.join(", ", targets) + " on ports 9 and 7, "
+                    + (wifi != null ? "over Wi-Fi" : "Wi-Fi network not found (sent on the default network)"));
             long burst = System.currentTimeMillis();
+            int rounds = 0, sentN = 0, failedN = 0;
             while (System.currentTimeMillis() - burst < 4000) {
-                for (String m : allMacs) sendMagic(m, targets);
+                for (String m : allMacs) {
+                    int[] r = sendMagic(m, targets, wifi, rounds == 0 ? this::log : null);
+                    sentN += r[0]; failedN += r[1];
+                }
+                rounds++;
                 try { Thread.sleep(300); } catch (InterruptedException e) { break; }
             }
+            log("Wake: " + rounds + " rounds in 4 s, " + sentN + " packets sent, " + failedN + " failed");
             // 1.21: after a long sleep the TV's Wi-Fi only listens now and then: a packet every second for up to
             // 30 seconds (was every 3 s for 20 s), and if the old address stays silent, the TV is looked for again
             // by its Wi-Fi address (the router may have given it a new one while it was off).
@@ -1362,7 +1428,7 @@ final class Tv {
             long start = System.currentTimeMillis();
             while (!up && System.currentTimeMillis() - start < 30_000) {
                 long round = System.currentTimeMillis();
-                for (String m : allMacs) sent |= sendMagic(m, wakeTargets(at));
+                for (String m : allMacs) sent |= sendMagic(m, wakeTargets(at), wifiNetwork(), null)[0] > 0;
                 JSONObject info = info(at, 900);
                 if (info == null && !looked && round - start >= 15_000) {
                     looked = true;
@@ -1409,33 +1475,50 @@ final class Tv {
         return t;
     }
 
-    static boolean sendMagic(String mac, String host) {
-        List<String> targets = new ArrayList<>();
-        targets.add("255.255.255.255");
-        int dot = host.lastIndexOf('.');
-        if (dot > 0) { targets.add(host.substring(0, dot) + ".255"); targets.add(host); }
-        return sendMagic(mac, targets);
+    /** The phone's Wi-Fi network, so the packets don't go out over mobile data or a VPN. */
+    private android.net.Network wifiNetwork() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return null;
+            for (android.net.Network n : cm.getAllNetworks()) {
+                android.net.NetworkCapabilities c = cm.getNetworkCapabilities(n);
+                if (c != null && c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) return n;
+            }
+        } catch (RuntimeException ignored) {}
+        return null;
     }
 
-    static boolean sendMagic(String mac, List<String> targets) {
+    /**
+     * The magic packet: 6 × 0xFF, then the TV's MAC 16 times (102 bytes), to each address on ports 9 and 7, from a
+     * socket bound to the Wi-Fi network. {sent, failed}; each send is logged when log isn't null.
+     */
+    static int[] sendMagic(String mac, List<String> targets, android.net.Network wifi, java.util.function.Consumer<String> log) {
+        int[] out = {0, 0};
         String hex = mac.replaceAll("[^0-9A-Fa-f]", "");
-        if (hex.length() != 12) return false;
+        if (hex.length() != 12) { if (log != null) log.accept("Wake: \"" + mac + "\" isn't a MAC address"); return out; }
         byte[] m = new byte[6];
         for (int i = 0; i < 6; i++) m[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
         byte[] packet = new byte[6 + 16 * 6];
         for (int i = 0; i < 6; i++) packet[i] = (byte) 0xFF;
         for (int i = 0; i < 16; i++) System.arraycopy(m, 0, packet, 6 + i * 6, 6);
-        boolean any = false;
+        String shown = hex.replaceAll("(..)(?!$)", "$1:").toUpperCase(java.util.Locale.ROOT);
         try (DatagramSocket s = new DatagramSocket()) {
             s.setBroadcast(true);
+            if (wifi != null) try { wifi.bindSocket(s); } catch (IOException | RuntimeException e) { if (log != null) log.accept("Wake: couldn't bind to Wi-Fi: " + e.getMessage()); }
             for (String t : targets) for (int port : new int[]{9, 7}) {
-                try { s.send(new DatagramPacket(packet, packet.length, InetAddress.getByName(t), port)); any = true; }
-                catch (IOException ignored) {}   // one address refusing doesn't stop the others
+                try {
+                    s.send(new DatagramPacket(packet, packet.length, InetAddress.getByName(t), port));
+                    out[0]++;
+                    if (log != null) log.accept("Wake: " + shown + " → " + t + ":" + port + " sent (" + packet.length + " bytes)");
+                } catch (IOException e) {   // one address refusing doesn't stop the others
+                    out[1]++;
+                    if (log != null) log.accept("Wake: " + shown + " → " + t + ":" + port + " failed: " + e.getMessage());
+                }
             }
         } catch (IOException e) {
-            return any;
+            if (log != null) log.accept("Wake: no socket: " + e.getMessage());
         }
-        return any;
+        return out;
     }
 
     // MARK: - Finding the TV

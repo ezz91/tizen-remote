@@ -1,5 +1,19 @@
 # Tizen Remote: changes
 
+## 0.23-beta.15 (1 December 2026)
+
+Power-on, every way that needs no account. Untested on the TV.
+
+- Network wake checked: the packet is right (6 × 0xFF, then the TV's MAC 16 times, 102 bytes), MACs are read in any
+  form and only ever the TV's own (from its server and IP Control, kept while it's on). Found: the socket wasn't tied
+  to Wi-Fi, so with mobile data or a VPN as the phone's default the packets could leave the wrong way. It's bound to
+  the Wi-Fi network now. Every send of the first round is logged (MAC, address, port, sent or failed), then a count.
+- Bluetooth wake: the phone, already the TV's Bluetooth mouse, asks the TV to connect and sends System Wake Up and
+  Consumer Power. Two small collections added to the mouse's description; Settings > Bluetooth wake turns them off
+  again if the TV stops taking the mouse.
+- IP Control power-on (with the pairing for Instant inputs), logged; the TV's IP Control may be off while it's off.
+- Power runs all three. Settings > Help > Wake test runs one at a time and says whether the TV answered in 15 s.
+
 ## 0.23-beta.14 (1 December 2026)
 
 - Apps, the Continue card: it was drawn once, often before Nuvio's link or the TV's app names had answered, and

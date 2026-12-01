@@ -2624,6 +2624,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         toggle(c, "Invert scrolling", null, prefs.invertScroll(), on -> { prefs.set("invertScroll", on); updateInvertButton(); });
         toggle(c, "Edge scroll", "Cursor kept at the screen's edge scrolls", prefs.edgeScroll(), on -> prefs.set("edgeScroll", on));
         toggle(c, "Switch by itself", "Mouse for Free My TV, Nuvio, the browser", prefs.autoMouse(), on -> { prefs.set("autoMouse", on); autoApp = ""; });
+        toggle(c, "Bluetooth wake", "Power can turn the TV on over Bluetooth (off if the mouse misbehaves)",
+                hid.btWake(), on -> hid.btWake(on, btPermitted()));
         toggle(c, "Bluetooth keyboard", "Off: typing goes through the TV's own keyboard, in any language",
                 hid.keyboard(), on -> hid.keyboard(on, btPermitted()));
 
@@ -2656,6 +2658,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 new AlertDialog.Builder(this).setTitle("Nuvio link").setMessage(msg).setPositiveButton("OK", null).show();
             });
         });
+        action(c, "Wake test", "Try each way of turning the TV on, one at a time", null, this::wakeTest);
         action(c, "Connection log", "What the TV answered, for testing", null, () -> {
             TextView t = ui.text(tv.logText().isEmpty() ? "Nothing yet." : tv.logText(), 11, ui.text2, false);
             t.setTypeface(Typeface.MONOSPACE);
@@ -2949,7 +2952,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     // MARK: - Power, wake and the sleep timer
 
     private void wakeUp() {
-        if (tv.macs().isEmpty()) { toast("The TV is off. Turn it on once with its remote so the phone learns how to wake it."); return; }
+        // 0.23-beta.15: Bluetooth wake and IP Control's power-on alongside the network wake.
+        hid.wake(tv::log);
+        tv.ipControlPowerOn(ok -> {});
+        if (tv.macs().isEmpty()) {
+            tv.log("Wake: no MAC address saved for this TV yet (the network wake needs one)");
+            toast("Trying Bluetooth. For the network wake, turn the TV on once with its remote so the phone learns its address.");
+            tv.waitForOn(15_000, ok -> { if (ok) { toast("TV is on"); launchHomeWhenConnected = true; tv.connect(); } });
+            return;
+        }
         toast("Turning the TV on…");
         tvSub.setText("Turning on…");
         h.removeCallbacks(wakeHint);
@@ -2965,6 +2976,29 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             launchHomeWhenConnected = true;
             tv.connect();
         });
+    }
+
+    /**
+     * 0.23-beta.15: one way at a time, with the TV off: Network wake, Bluetooth wake or IP Control. Each then waits up
+     * to 15 s for the TV to answer and says "worked" or "no answer"; the details go to the Connection log.
+     */
+    private void wakeTest() {
+        String[] ways = {"Network wake (Wi-Fi packets)", "Bluetooth wake (as the TV's mouse)", "IP Control power-on"};
+        new AlertDialog.Builder(this).setTitle("Wake test: turn the TV off first")
+                .setItems(ways, (d, which) -> {
+                    toast("Trying " + ways[which] + "…");
+                    tv.log("Wake test: " + ways[which]);
+                    Runnable wait = () -> tv.waitForOn(15_000, up -> {
+                        tv.log("Wake test: " + ways[which] + ": " + (up ? "worked" : "no answer in 15 s"));
+                        new AlertDialog.Builder(this).setTitle(ways[which])
+                                .setMessage(up ? "Worked: the TV answered." : "No answer in 15 seconds. The Connection log has the details.")
+                                .setPositiveButton("OK", null).show();
+                    });
+                    if (which == 0) tv.networkWakeOnly(ok -> wait.run());
+                    else if (which == 1) { hid.wake(tv::log); wait.run(); }
+                    else tv.ipControlPowerOn(ok -> wait.run());
+                })
+                .setNegativeButton("Close", null).show();
     }
 
     private final Runnable wakeHint = () -> {
