@@ -4,7 +4,7 @@ An Android phone remote for a Samsung Q80C (2023, Tizen 7), made to go with Free
 Its Home button opens Free My TV directly, so Samsung's home never shows in between.
 Mockups: the `mockups` folder next to this file (number 6 is the latest layout).
 
-Status: version 0.23-beta.9 built on 1 December 2026 (`TizenRemote-0.23-beta.9.apk`, More buttons redesign, steady Point mode sending, warm gyro, tour card fix; the redesign with the first test's fixes and Nuvio's track menus on Red and Green; 0.22-beta.1 has the fixes alone; versions count from 0.x until a stable 1.0, betas are untested; Mouse mode since 1.2, see `CHANGELOG.md` and `BUILD.md`); its test round on the TV still to do (1.21 and 1.17's too: tabs and pad border, keyboard text, edge scroll left and up).
+Status: version 0.23-beta.10 built on 1 December 2026 (`TizenRemote-0.23-beta.10.apk`, beta.9 fixes: mini pad strips, left-handed mini pads, gyro note; the redesign with the first test's fixes and Nuvio's track menus on Red and Green; 0.22-beta.1 has the fixes alone; versions count from 0.x until a stable 1.0, betas are untested; Mouse mode since 1.2, see `CHANGELOG.md` and `BUILD.md`); its test round on the TV still to do (1.21 and 1.17's too: tabs and pad border, keyboard text, edge scroll left and up).
 
 ## Screens
 

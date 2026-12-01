@@ -256,7 +256,7 @@ final class Views {
             fill.setColor(ui.dark ? 0x22FFFFFF : 0x22000000);
             ring.setStyle(Paint.Style.STROKE);
             ring.setStrokeWidth(ui.dp(2));
-            line.setColor(ui.dark ? 0x26FFFFFF : 0x22000000);
+            line.setColor(ui.dark ? 0x40FFFFFF : 0x33000000);   // 0.23-beta.10: easier to see
             line.setStrokeWidth(ui.dp(1.5f));
             line.setStrokeCap(Paint.Cap.ROUND);
             label.setColor(ui.text3);

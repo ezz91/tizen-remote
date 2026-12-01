@@ -824,7 +824,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                         return;
                     }
                     prefs.padMode(gyroOn ? "point" : "mouse");
-                    toast(gyroOn ? "Gyro on" : "Gyro off");
+                    padNote(v, gyroOn ? "Gyro on" : "Gyro off");
                 } else {
                     prefs.padMode(prefs.pointerKind());
                     if (!btPermitted()) askBluetooth();
@@ -836,6 +836,14 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             sw.addView(b, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(34)));
         }
         return sw;
+    }
+
+    /** 0.23-beta.10: a short note in a small pill near the top of the pad that holds the view; a toast elsewhere. */
+    private void padNote(View inPad, String text) {
+        for (android.view.ViewParent p = inPad.getParent(); p != null; p = p.getParent()) {
+            if (p instanceof MiniPad) { ((MiniPad) p).note(text); return; }
+        }
+        toast(text);
     }
 
     private void paintMiniSwitch(LinearLayout sw, String mode) {
@@ -899,15 +907,45 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             apply();
         }
 
+        private TextView noteView;
+        private final Runnable hideNote = () -> { if (noteView != null) noteView.animate().alpha(0f).setDuration(200).start(); };
+
+        void note(String text) {
+            if (noteView == null) {
+                noteView = ui.text("", 12, Color.WHITE, true);
+                noteView.setGravity(Gravity.CENTER);
+                noteView.setPadding(ui.dp(12), ui.dp(5), ui.dp(12), ui.dp(5));
+                noteView.setBackground(ui.round(0xE0202026, 12));
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                lp.topMargin = ui.dp(10);
+                addView(noteView, lp);
+            }
+            noteView.setText(text);
+            noteView.animate().cancel();
+            noteView.setAlpha(1f);
+            h.removeCallbacks(hideNote);
+            h.postDelayed(hideNote, 1200);
+        }
+
         void apply() {
             String m = prefs.padMode();
-            boolean mouseNow = Prefs.pointer(m) && hid.connected();
+            // 0.23-beta.10: Mouse and Pointer always use the mouse pad here, with both scroll strips (beta.6 to 9 fell
+            // back to the touchpad, which has none, whenever the Bluetooth mouse wasn't connected at that moment).
+            boolean mouseNow = Prefs.pointer(m);
             tp.setVisibility(mouseNow ? View.GONE : View.VISIBLE);
             mp.setVisibility(mouseNow ? View.VISIBLE : View.GONE);
             mp.point = "point".equals(m);
+            // 2. Left-handed: the side strip and the style icons on the left, as on the big pad.
+            mp.leftHanded = prefs.leftHanded();
+            FrameLayout.LayoutParams ml = (FrameLayout.LayoutParams) modes.getLayoutParams();
+            if (ml != null) {
+                ml.gravity = Gravity.TOP | (mp.leftHanded ? Gravity.START : Gravity.END);
+                ml.setMargins(ui.dp(6), ui.dp(6), ui.dp(6), 0);
+                modes.setLayoutParams(ml);
+            }
             mp.holdNothing = prefs.holdNothing();
             tp.hint = HINT_TOUCHPAD;
-            mp.hint = mp.point ? HINT_POINT : HINT_MOUSE;
+            mp.hint = !hid.connected() ? "Bluetooth mouse not connected\nPair it from the Remote tab" : mp.point ? HINT_POINT : HINT_MOUSE;
             tp.invalidate();
             mp.invalidate();
             paintMiniSwitch(modes, m);

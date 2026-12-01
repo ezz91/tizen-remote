@@ -1,5 +1,17 @@
 # Tizen Remote: changes
 
+## 0.23-beta.10 (1 December 2026)
+
+- Scroll strips back on the mini pads (Playing, Apps, under More buttons): in Mouse and Pointer styles they now
+  always use the mouse pad with both strips. Since beta.6 they fell back to the plain touchpad (no strips) whenever
+  the Bluetooth mouse wasn't connected at that moment; now the hint says "Bluetooth mouse not connected" instead.
+  The strip lines are a little easier to see. The big pad is unchanged (its strips show; its cover still explains
+  when the mouse isn't connected).
+- Left-handed applies to the mini pads too: their side strip and style icons move to the left. Invert already
+  applied to every pad (one setting); both icons stay on the big pad.
+- "Gyro on" / "Gyro off" shows as a small pill near the top of the mini pad that was tapped, for 1.2 s, instead of a
+  toast over the volume bar.
+
 ## 0.23-beta.9 (1 December 2026)
 
 - More buttons, redesigned: one raised card in place of the pad, with Numbers | Media | TV at its top (the last one
