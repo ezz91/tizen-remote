@@ -1,5 +1,17 @@
 # Tizen Remote: changes
 
+## 0.23-beta.20 (2 December 2026)
+
+The test build for 1.0. The YouTube link works on the TV since beta.19.
+
+- One now-playing card for Nuvio, YouTube and every other app: the picture (one size, 88 × 50) with the title and
+  its line, Sync at the top right, and the bar (or with Sync off the skip slider) across the card's whole width
+  underneath. YouTube's bar was squeezed to a sliver beside the times and the Sync switch. "Linked with YouTube" is
+  now a small "YouTube link" tag on the channel's line.
+- More buttons: with the sheet open, the touchpad sits between the sheet and Close, so Close is where More buttons
+  was (at the bottom, above the volume) and nothing jumps between Numbers, Media and TV.
+- Recent leaves out the app the Continue card shows and fills its three places with the next ones.
+
 ## 0.23-beta.19 (2 December 2026)
 
 Fixes from the first test of the 1.0 candidate. Untested on the TV.

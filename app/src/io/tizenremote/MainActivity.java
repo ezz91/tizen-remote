@@ -420,6 +420,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         pillRow.setGravity(Gravity.CENTER);
         pillRow.addView(moreButton, new LinearLayout.LayoutParams(-2, ui.dp(36)));
         p.addView(pillRow, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(36)), 0, 10, 0, 0));
+        morePillRow = pillRow;
         // 0.23-beta.6: while More buttons is open, a mini touchpad stays between the Close pill and the volume bar.
         if (prefs.miniPad()) {
             sheetMini = new MiniPad();
@@ -460,7 +461,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     // MARK: - 0.23: More buttons (a pill on the pad, and the sheet it opens over the pad)
 
-    private View moreButton, moreSheet;
+    private View moreButton, moreSheet, morePillRow;
 
     /** A dark glassy capsule with a soft accent glow: a small accent circle with four dots, then "More buttons". */
     private ImageView moreIcon;
@@ -572,9 +573,13 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         updateMorePill(moreButton, true);
         // The touchpad under the Close pill takes all the room left (at least 140).
         View under = sheetMini;
-        if (under == null) { sheetFiller = new View(this); under = sheetFiller; remoteColumn.addView(sheetFiller); }
+        if (under == null) { sheetFiller = new View(this); under = sheetFiller; }
+        // 0.23-beta.20: the touchpad goes between the sheet and the Close pill, so Close stays where More buttons was:
+        // at the bottom, above the volume.
+        if (under.getParent() instanceof ViewGroup) ((ViewGroup) under.getParent()).removeView(under);
+        int at = morePillRow != null && morePillRow.getParent() == remoteColumn ? remoteColumn.indexOfChild(morePillRow) : remoteColumn.getChildCount();
         LinearLayout.LayoutParams ul = ui.margins(new LinearLayout.LayoutParams(-1, 0, 1), 0, 10, 0, 0);
-        under.setLayoutParams(ul);
+        remoteColumn.addView(under, at, ul);
         under.setMinimumHeight(ui.dp(140));
         under.setVisibility(View.VISIBLE);
         if (sheetMini != null) sheetMini.apply();
@@ -1171,31 +1176,36 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         ytPrompt.setVisibility(View.GONE);
         p.addView(ytPrompt, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, 12));
 
-        LinearLayout card = ui.row();
+        // 0.23-beta.20: one card for Nuvio, YouTube and every other app: picture, title and line on top with Sync
+        // at the top right, then the bar (or the skip slider) across the card's whole width.
+        LinearLayout card = ui.column();
         card.setBackground(ui.outlined(ui.pad, 20, ui.line));
-        card.setPadding(ui.dp(10), ui.dp(10), ui.dp(12), ui.dp(10));
-        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(ui.dp(10), ui.dp(10), ui.dp(12), ui.dp(8));
+        LinearLayout top = ui.row();
         nowPoster = new ImageView(this);
         nowPoster.setScaleType(ImageView.ScaleType.CENTER_CROP);
         nowPoster.setBackground(ui.round(ui.surface2, 8));
         roundClip(nowPoster, 8);
-        card.addView(nowPoster, new LinearLayout.LayoutParams(ui.dp(52), ui.dp(74)));
+        top.addView(nowPoster, new LinearLayout.LayoutParams(ui.dp(88), ui.dp(50)));
         LinearLayout info = ui.column();
-        info.setPadding(ui.dp(12), 0, 0, 0);
+        info.setPadding(ui.dp(12), 0, ui.dp(6), 0);
         nowTitle = ui.text("", 16, ui.text, true);
         nowTitle.setSingleLine(true);
         nowTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         info.addView(nowTitle);
+        LinearLayout subLine = ui.row();
         nowSub = ui.text("", 12, ui.text2, false);
         nowSub.setSingleLine(true);
         nowSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        nowSub.setPadding(0, ui.dp(3), 0, ui.dp(6));
-        info.addView(nowSub);
-        nowChip = ui.text("Linked with YouTube", 10, ui.accent, true);   // 0.23-beta.18
-        nowChip.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2));
-        nowChip.setBackground(ui.round(ui.accentSoft, 9));
+        subLine.addView(nowSub, new LinearLayout.LayoutParams(0, -2, 1));
+        nowChip = ui.text("YouTube link", 10, ui.accent, true);   // 0.23-beta.18; beta.20: small, on the channel's line
+        nowChip.setPadding(ui.dp(6), ui.dp(1), ui.dp(6), ui.dp(1));
+        nowChip.setBackground(ui.round(ui.accentSoft, 8));
         nowChip.setVisibility(View.GONE);
-        info.addView(nowChip, ui.margins(new LinearLayout.LayoutParams(-2, -2), 0, 0, 0, 4));
+        nowChip.setContentDescription("Linked with YouTube");
+        subLine.addView(nowChip, ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 0, 0, 0));
+        info.addView(subLine, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 3, 0, 0));
+        top.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
         // The seek bar (Nuvio), or the skip slider (other apps) in its place.
         nowBarBox = new FrameLayout(this);
         LinearLayout seekRow = ui.row();
@@ -1220,12 +1230,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         skipRow.addView(skipButton(Icons.FORWARD, "Skip forward", "KEY_RIGHT"), sq(36));
         nowSkipRow = skipRow;
         nowBarBox.addView(skipRow, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
-        // 0.23-beta.13: Sync sits beside the box. On: the position bar. Off: the skip slider, no times, no jumps.
-        LinearLayout barLine = ui.row();
-        barLine.addView(nowBarBox, new LinearLayout.LayoutParams(0, ui.dp(40), 1));
-        barLine.addView(nowSync, ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 0, 0, 0));
-        info.addView(barLine, new LinearLayout.LayoutParams(-1, ui.dp(40)));
-        card.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
+        // 0.23-beta.13: Sync on: the position bar. Off: the skip slider, no times, no jumps.
+        // 0.23-beta.20: Sync at the top right, the bar below across the whole card.
+        top.addView(nowSync, new LinearLayout.LayoutParams(-2, -2));
+        card.addView(top, new LinearLayout.LayoutParams(-1, -2));
+        card.addView(nowBarBox, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(40)), 0, 6, 0, 0));
         skipBox = card;
         p.addView(card, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, 0));
 
@@ -1410,7 +1419,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private void posterShape(boolean wide) {
         if (nowPoster == null) return;
         ViewGroup.LayoutParams lp = nowPoster.getLayoutParams();
-        int w = ui.dp(wide ? 96 : 52), hh = ui.dp(wide ? 54 : 74);
+        int w = ui.dp(88), hh = ui.dp(50);   // 0.23-beta.20: one size for every app (Nuvio sends a wide picture too)
         if (lp != null && (lp.width != w || lp.height != hh)) { lp.width = w; lp.height = hh; nowPoster.setLayoutParams(lp); }
     }
 
@@ -1930,8 +1939,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         // Continue app and showed too little).
         recentRow.removeAllViews();
         int n = 0;
+        // 0.23-beta.20: the app the Continue card shows isn't repeated here; the next ones fill the three places.
+        String onCard = continueBox == null || continueBox.getVisibility() != View.VISIBLE ? ""
+                : nuvioPlayingNow() != null ? NUVIO : idOf(last);
         for (String e : prefs.recent()) {
-            if (idOf(e).startsWith("input:") || n >= 3) continue;
+            if (idOf(e).startsWith("input:") || idOf(e).equals(onCard) || n >= 3) continue;
             recentRow.addView(recentPill(e));
             n++;
         }
