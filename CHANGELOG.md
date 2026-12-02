@@ -1,5 +1,16 @@
 # Tizen Remote: changes
 
+## 0.23-beta.16 (2 December 2026)
+
+- Power-on, as Samsung's own Smart View SDK does it: a 60 s window. Packets every 300 ms for 4 s, then every second;
+  every 2 s a knock on the TV's server (8001) and on its remote channel (8002, with our token), since connecting to
+  a TV in standby is itself what wakes it. It stops as soon as the TV answers. While it waits the header says
+  "Waking the TV… (tap to stop)", and a tap there stops it. The Connection log gives the time the TV first
+  answered, counted from the tap. The Power On with Mobile hint comes after 30 s.
+- The Wake test's network wake runs the same 60 s window, and the test has a tip about trying within 30 s of turning
+  the TV off.
+- Bluetooth wake is off by default now (the test TV only wakes for its own remote over Bluetooth); the setting stays.
+
 ## 0.23-beta.15 (1 December 2026)
 
 Power-on, every way that needs no account. Untested on the TV.

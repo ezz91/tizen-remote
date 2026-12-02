@@ -1389,7 +1389,30 @@ final class Tv {
         });
     }
 
+    /** 0.23-beta.16: a wake under way, and a tap's request to stop it. */
+    volatile boolean waking, wakeCancelled;
+
+    void cancelWake() { if (waking) { wakeCancelled = true; log("Wake: stopped by a tap"); } }
+
+    /** Opens the remote channel (8002, with our token) and closes it: a TV in standby may wake for it. Never waits. */
+    private void knockRemote(String h) {
+        String token = prefs.getString("token", "");
+        String path = "/api/v2/channels/samsung.remote.control?name=" + enc(Ws.b64(NAME.getBytes(StandardCharsets.UTF_8)))
+                + (token.isEmpty() ? "" : "&token=" + enc(token));
+        new Thread(() -> {
+            try {
+                Ws w = Ws.open(h, 8002, path, true, 1500, new Ws.Listener() {
+                    public void onText(String text) {}
+                    public void onClosed(String why) {}
+                });
+                w.close();
+            } catch (IOException ignored) {}
+        }, "wake-knock").start();
+    }
+
     void wake(Callback<Boolean> done) {
+        waking = true;
+        wakeCancelled = false;
         String mac = mac();
         String h = host();
         List<String> allMacs = macs();
@@ -1416,6 +1439,9 @@ final class Tv {
                 try { Thread.sleep(300); } catch (InterruptedException e) { break; }
             }
             log("Wake: " + rounds + " rounds in 4 s, " + sentN + " packets sent, " + failedN + " failed");
+            // 0.23-beta.16: as Samsung's own Smart View SDK wakes a TV: a 60 s window, packets every second, and every 2 s
+            // a knock on the TV's server (8001) and its remote channel (8002, with our token): a TV whose Wi-Fi only
+            // listens now and then is caught, and a connection to a TV in standby is itself what turns it on.
             // 1.21: after a long sleep the TV's Wi-Fi only listens now and then: a packet every second for up to
             // 30 seconds (was every 3 s for 20 s), and if the old address stays silent, the TV is looked for again
             // by its Wi-Fi address (the router may have given it a new one while it was off).
@@ -1425,11 +1451,20 @@ final class Tv {
             boolean looked = false;
             String at = h;
             // 1.22: timed by the clock. A TV in standby answers at once ("standby"), so 30 rounds took about 6 s, not 30.
-            long start = System.currentTimeMillis();
-            while (!up && System.currentTimeMillis() - start < 30_000) {
+            long start = burst;
+            boolean answered = false;
+            int knock = 0;
+            while (!up && !wakeCancelled && System.currentTimeMillis() - start < 60_000) {
                 long round = System.currentTimeMillis();
                 for (String m : allMacs) sent |= sendMagic(m, wakeTargets(at), wifiNetwork(), null)[0] > 0;
+                if (knock++ % 2 == 0) knockRemote(at);
                 JSONObject info = info(at, 900);
+                if (info != null && !answered) {
+                    answered = true;
+                    JSONObject dd = info.optJSONObject("device");
+                    log("Wake: the TV first answered after " + (System.currentTimeMillis() - start) / 100 / 10f + " s ("
+                            + (dd == null ? "on" : dd.optString("PowerState", "on")) + ")");
+                }
                 if (info == null && !looked && round - start >= 15_000) {
                     looked = true;
                     String found = findAgain();
@@ -1448,7 +1483,9 @@ final class Tv {
                 if (!up && rest > 0) try { Thread.sleep(rest); } catch (InterruptedException e) { break; }
             }
             try { if (lock != null) lock.release(); } catch (RuntimeException ignored) {}
-            log("Wake: " + (up ? "the TV is on" : sent ? "no answer in 30 s" : "couldn't send"));
+            log("Wake: " + (up ? "the TV is on after " + (System.currentTimeMillis() - start) / 100 / 10f + " s"
+                    : wakeCancelled ? "stopped" : sent ? "no answer in 60 s" : "couldn't send"));
+            waking = false;
             boolean ok = up;
             main.post(() -> done.done(ok));
         });

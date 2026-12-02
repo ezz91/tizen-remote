@@ -210,7 +210,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         names.addView(tvSub);
         names.setClickable(true);
         names.setContentDescription("TVs: switch or add one");
-        names.setOnClickListener(v -> showTvs());
+        names.setOnClickListener(v -> {
+            if (tv.waking) { tv.cancelWake(); tvSub.setText(""); toast("Stopped"); return; }   // 0.23-beta.16
+            showTvs();
+        });
         r.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
 
         modeButton = circle(Icons.REMOTE);
@@ -2962,9 +2965,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             return;
         }
         toast("Turning the TV on…");
-        tvSub.setText("Turning on…");
+        tvSub.setText("Waking the TV… (tap to stop)");   // 0.23-beta.16: up to 60 s now
+        tvSub.setVisibility(View.VISIBLE);
         h.removeCallbacks(wakeHint);
-        h.postDelayed(wakeHint, 15_000);   // 0.23-beta.12: a hint if nothing has answered after 15 s
+        h.postDelayed(wakeHint, 30_000);   // 0.23-beta.12: a hint if nothing has answered (30 s, of the 60 s window)
         tv.wake(ok -> {
             h.removeCallbacks(wakeHint);
             if (!ok) {
@@ -2983,22 +2987,38 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
      * to 15 s for the TV to answer and says "worked" or "no answer"; the details go to the Connection log.
      */
     private void wakeTest() {
-        String[] ways = {"Network wake (Wi-Fi packets)", "Bluetooth wake (as the TV's mouse)", "IP Control power-on"};
-        new AlertDialog.Builder(this).setTitle("Wake test: turn the TV off first")
-                .setItems(ways, (d, which) -> {
-                    toast("Trying " + ways[which] + "…");
-                    tv.log("Wake test: " + ways[which]);
-                    Runnable wait = () -> tv.waitForOn(15_000, up -> {
-                        tv.log("Wake test: " + ways[which] + ": " + (up ? "worked" : "no answer in 15 s"));
-                        new AlertDialog.Builder(this).setTitle(ways[which])
-                                .setMessage(up ? "Worked: the TV answered." : "No answer in 15 seconds. The Connection log has the details.")
-                                .setPositiveButton("OK", null).show();
-                    });
-                    if (which == 0) tv.networkWakeOnly(ok -> wait.run());
-                    else if (which == 1) { hid.wake(tv::log); wait.run(); }
-                    else tv.ipControlPowerOn(ok -> wait.run());
-                })
+        String[] ways = {"Network wake (Wi-Fi, up to 60 s)", "Bluetooth wake (as the TV's mouse)", "IP Control power-on"};
+        LinearLayout box = ui.column();
+        box.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), 0);
+        TextView tip = ui.text("Tip: try again within 30 seconds of turning the TV off; if that works but later doesn't, "
+                + "the TV's Wi-Fi sleeps deeply and only a network cable or SmartThings can wake it.", 13, ui.text2, false);
+        tip.setLineSpacing(0, 1.15f);
+        box.addView(tip, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, 8));
+        AlertDialog[] dlg = new AlertDialog[1];
+        for (int i = 0; i < ways.length; i++) {
+            final int which = i;
+            TextView row = ui.text(ways[i], 15, ui.text, true);
+            row.setPadding(ui.dp(4), ui.dp(14), ui.dp(4), ui.dp(14));
+            row.setBackground(ui.pressable(ui.bg, 10));
+            row.setOnClickListener(v -> { dlg[0].dismiss(); runWakeTest(ways[which], which); });
+            box.addView(row);
+        }
+        dlg[0] = new AlertDialog.Builder(this).setTitle("Wake test: turn the TV off first").setView(box)
                 .setNegativeButton("Close", null).show();
+    }
+
+    private void runWakeTest(String name, int which) {
+        toast("Trying " + name + "…");
+        tv.log("Wake test: " + name);
+        Tv.Callback<Boolean> result = up -> {
+            tv.log("Wake test: " + name + ": " + (up ? "worked" : "no answer"));
+            new AlertDialog.Builder(this).setTitle(name)
+                    .setMessage(up ? "Worked: the TV answered." : "No answer. The Connection log has the details.")
+                    .setPositiveButton("OK", null).show();
+        };
+        if (which == 0) tv.wake(result);   // the full 60 s window, as the Power button
+        else if (which == 1) { hid.wake(tv::log); tv.waitForOn(15_000, result); }
+        else tv.ipControlPowerOn(ok -> tv.waitForOn(15_000, result));
     }
 
     private final Runnable wakeHint = () -> {

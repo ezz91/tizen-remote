@@ -45,7 +45,7 @@ final class Hid {
         0x15, 0x00, 0x26, 0xFF, 0x03, 0x19, 0x00, 0x2A, 0xFF, 0x03, 0x75, 0x10, 0x95, 0x01, 0x81, 0x00,
         0xC0);
 
-    boolean btWake() { return prefs.getBoolean("btWake", true); }
+    boolean btWake() { return prefs.getBoolean("btWake", false); }   // 0.23-beta.16: off by default (no wake on the test TV)
 
     void btWake(boolean on, boolean permitted) {
         prefs.edit().putBoolean("btWake", on).apply();
