@@ -17,8 +17,11 @@ import android.os.IBinder;
 public final class LinkService extends Service {
 
     static volatile boolean running;
+    /** 0.23-beta.19: what the app last asked for, the one source of truth (on, off, on, off quickly ends off). */
+    static volatile boolean wanted;
 
     static void start(Context c) {
+        wanted = true;
         if (running) return;
         try {
             c.startForegroundService(new Intent(c, LinkService.class));
@@ -28,7 +31,8 @@ public final class LinkService extends Service {
     }
 
     static void stop(Context c) {
-        if (!running) return;
+        wanted = false;
+        // Always: a start still on its way (running not yet set) is stopped too, and its notification goes.
         try { c.stopService(new Intent(c, LinkService.class)); } catch (RuntimeException ignored) {}
     }
 
@@ -38,6 +42,7 @@ public final class LinkService extends Service {
             if (Build.VERSION.SDK_INT >= 34) startForeground(Controls.ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
             else startForeground(Controls.ID, n);
             running = true;
+            if (!wanted) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return START_NOT_STICKY; }   // turned off meanwhile
             Tv.get(this).log("stay connected: on (Remote mode)");
         } catch (RuntimeException e) {
             Tv.get(this).log("stay connected: refused (" + e.getClass().getSimpleName() + ")");
@@ -48,6 +53,9 @@ public final class LinkService extends Service {
 
     @Override public void onDestroy() {
         running = false;
+        try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (RuntimeException ignored) {}
+        // The notification goes with it unless the lock-screen controls should stay (the app shows them again).
+        if (!wanted) try { ((android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(Controls.ID); } catch (RuntimeException ignored) {}
         Tv.get(this).log("stay connected: off");
         super.onDestroy();
     }

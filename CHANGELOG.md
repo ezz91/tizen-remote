@@ -1,5 +1,34 @@
 # Tizen Remote: changes
 
+## 0.23-beta.19 (2 December 2026)
+
+Fixes from the first test of the 1.0 candidate. Untested on the TV.
+
+- YouTube link: the root cause isn't proven (nothing in the code was plainly wrong, and the phone's log will tell),
+  but three likely ones are fixed. A "nowPlaying" without a "state" was taken as "not started" and hidden: it now
+  counts as playing, and the card shows for any state but "ended". The answer is read line by line as pyytlounge
+  does, instead of counting characters, which a title with emoji threw off. The long poll and commands no longer send
+  the device id (pyytlounge's subscribe doesn't). Each stage is in the Connection log, with HTTP codes only:
+  pairing, token refresh, bind, every event type once, "now playing parsed", "asked for what's playing". While
+  YouTube is on the TV and nothing has come yet, Playing shows the link's own status ("Connecting…", "Connected.
+  Play something…", "Couldn't connect (HTTP n)"). Settings says "Linked to <TV>" or "Not linked".
+- In YouTube, TizenTube and TizenBrew, Mouse and Point work as the touchpad (swipes are arrows, a tap is OK) and send
+  no mouse movement: YouTube shows "cursor not available" for a Bluetooth mouse. A hint says so; the style picked
+  comes back when the app is left.
+- Recent: back to named pills (icon and name), the last 3 apps, newest first, the Continue app included. Apps the
+  remote sees on the TV by itself are added too.
+- The YouTube code card: while typing the code it's all Playing shows, so the keyboard never covers it; the
+  keyboard's Done links; spaces and dashes are fine.
+- Remote mode toggled on and off quickly no longer leaves its notification: the background service follows the last
+  choice (a start still on its way stops itself), and the toggle is applied once the taps settle. A new toast
+  replaces the old one instead of queueing.
+- Calibration: a sweep under 12°, over 80°, or with the phone going back and forth is refused and the old value kept;
+  a good one asks before it's used. New: Reset calibration.
+- Settings: "Reset … to default" at the end of each section, and ten taps on the version line (from 5: "n taps away")
+  offer a factory reset: settings, pins, recents, calibration, the YouTube link and the saved TVs all go, and the app
+  starts again at its first screen (the TV asks to allow the phone again).
+- New: Look > Show shortcut tiles (on by default); off, the top row goes and the rest moves up.
+
 ## 0.23-beta.18 (2 December 2026)
 
 The 1.0 candidate. Untested on the TV.

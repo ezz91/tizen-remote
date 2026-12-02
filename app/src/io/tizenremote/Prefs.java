@@ -28,6 +28,8 @@ final class Prefs {
     boolean volumeKeys() { return p.getBoolean("volumeKeys", true); }
     boolean screenOn() { return p.getBoolean("screenOn", true); }
     void set(String key, boolean v) { p.edit().putBoolean(key, v).apply(); }
+    /** 0.23-beta.19: these settings back to their defaults. */
+    void reset(String... keys) { SharedPreferences.Editor e = p.edit(); for (String k : keys) e.remove(k); e.apply(); }
     boolean getBool(String key, boolean def) { return p.getBoolean(key, def); }
 
     /** Minutes the screen stays on after the last touch while Remote mode keeps it on. */

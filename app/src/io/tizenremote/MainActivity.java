@@ -159,6 +159,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         quickRow = ui.row();
         tray.addView(quickRow, new LinearLayout.LayoutParams(-1, ui.dp(40)));
         main.addView(tray, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 10, 0, 0));
+        tray.setVisibility(prefs.getBool("showTiles", true) ? View.VISIBLE : View.GONE);   // 0.23-beta.19
         tabsBar = tabs();
         main.addView(tabsBar, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(40)), 0, 12, 0, 0));
 
@@ -947,7 +948,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         }
 
         void apply() {
-            String m = prefs.padMode();
+            String m = padNow();
             // 0.23-beta.10: Mouse and Pointer always use the mouse pad here, with both scroll strips (beta.6 to 9 fell
             // back to the touchpad, which has none, whenever the Bluetooth mouse wasn't connected at that moment).
             boolean mouseNow = Prefs.pointer(m), arrows = "arrows".equals(m);
@@ -1001,7 +1002,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     }
 
     private void applyPadMode() {
-        String m = prefs.padMode();
+        String m = padNow();
+        if (noPointer && Prefs.pointer(prefs.padMode())) noteOnPads("YouTube doesn't support the pointer – using arrows");
         boolean isMouse = Prefs.pointer(m);
         if (invertToggle != null) invertToggle.setVisibility(isMouse ? View.VISIBLE : View.GONE);
         touchpad.setVisibility("touchpad".equals(m) ? View.VISIBLE : View.GONE);
@@ -1375,7 +1377,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private TextView nowChip;
     private Lounge.Now ytNow;
     private boolean ytEntering, ytNotNow;
-    private int ytPromptShown = -1;
+    private String ytPromptShown = "";
     private final Lounge.Listener ytListener = this::onYouTube;
 
     /** Official YouTube, its Tizen id and process, and TizenBrew's apps (TizenTube loads YouTube's own TV app). */
@@ -1394,7 +1396,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** YouTube's card shows while it has a video (playing, paused or loading), whichever app is in front; Nuvio first. */
     private boolean ytMode() {
         Lounge.Now y = ytNow;
-        return nowData == null && y != null && y.state >= 1 && y.state <= 3;
+        return nowData == null && y != null && y.state != 0;   // 0.23-beta.19: any state but "ended"
     }
 
     private String syncKey() { return ytMode() ? "sync:youtube" : "sync:" + NUVIO; }
@@ -1419,17 +1421,38 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private void updateYtPrompt() {
         if (ytPrompt == null) return;
         Lounge yt = Lounge.get(this);
-        int want = yt.linked() ? 0 : ytEntering ? 2
+        // 0.23-beta.19: 3 = linked, YouTube on the TV and nothing heard yet: the link's own status, so it's never silent.
+        int want = yt.linked() ? (isYouTube(nowOnTv) && !ytMode() ? 3 : 0) : ytEntering ? 2
                 : isYouTube(nowOnTv) && !ytNotNow && !prefs.getBool("ytNever", false) ? 1 : 0;
-        if (want == ytPromptShown) return;
-        ytPromptShown = want;
+        String key = want + (want == 3 ? "|" + yt.status() : "");
+        if (key.equals(ytPromptShown)) return;
+        ytPromptShown = key;
         ytPrompt.removeAllViews();
         ytPrompt.setVisibility(want == 0 ? View.GONE : View.VISIBLE);
+        // 0.23-beta.19: while the code is typed, the card is all Playing shows, so the keyboard can't cover it.
+        if (ytPrompt.getParent() instanceof ViewGroup) {
+            ViewGroup page = (ViewGroup) ytPrompt.getParent();
+            for (int i = 0; i < page.getChildCount(); i++) {
+                View c = page.getChildAt(i);
+                if (c != ytPrompt) c.setVisibility(want == 2 ? View.GONE : View.VISIBLE);
+            }
+            if (want != 2) updatePlayingButtons();
+        }
         if (want == 0) return;
         LinearLayout card = ui.column();
         card.setBackground(ui.outlined(ui.pad, 20, ui.line));
         card.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
         LinearLayout buttons = ui.row();
+        if (want == 3) {
+            card.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10));
+            String name = yt.screenName();
+            card.addView(ui.text("Linked with YouTube" + (name.isEmpty() ? "" : " (" + name + ")"), 14, ui.text, true));
+            String st = yt.status();
+            TextView t = ui.text(st.isEmpty() ? "Connecting to YouTube…" : st, 12, ui.text2, false);
+            card.addView(t, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 4, 0, 0));
+            ytPrompt.addView(card, new FrameLayout.LayoutParams(-1, -2));
+            return;
+        }
         if (want == 1) {
             card.addView(ui.text("See what's playing in YouTube", 16, ui.text, true));
             TextView t = ui.text("Link the remote with YouTube on the TV: the video's title and picture here, a bar you can "
@@ -1453,8 +1476,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             card.addView(t, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 6, 0, 10));
             EditText code = new EditText(this);
             code.setHint("123 456 789 012");
-            code.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-            code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(12)});
+            code.setInputType(android.text.InputType.TYPE_CLASS_PHONE);   // digits, spaces and dashes all fine
+            code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(20)});
+            code.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+            code.setSingleLine(true);
             code.setTextColor(ui.text);
             code.setHintTextColor(ui.text3);
             code.setTextSize(18);
@@ -1482,6 +1507,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                     Lounge.get(this).start(ytListener);
                     updateYtPrompt();
                 });
+            });
+            code.setOnEditorActionListener((v, action, ev) -> {
+                if (action == android.view.inputmethod.EditorInfo.IME_ACTION_DONE || ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER) { link.performClick(); return true; }
+                return false;
+            });
+            code.post(() -> {
+                code.requestFocus();
+                android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (im != null) im.showSoftInput(code, 0);
             });
             buttons.addView(link);
             buttons.addView(chip("Cancel", false, v -> { tick(); hideKeyboard(code); ytEntering = false; ytNotNow = true; updateYtPrompt(); }));
@@ -1814,7 +1848,39 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private static String idOf(String entry) { int i = entry.indexOf('|'); return i < 0 ? entry : entry.substring(0, i); }
     private static String nameOf(String entry) { int i = entry.indexOf('|'); return i < 0 ? entry : entry.substring(i + 1); }
 
+    // MARK: - 0.23-beta.19: apps that refuse the Bluetooth pointer
+
+    /**
+     * YouTube's TV app (and TizenTube, which loads it) shows "cursor not available" for a mouse: while one is on the
+     * TV, Mouse and Point work as the touchpad (swipes are arrows, a tap is OK) and send no mouse movement. The style
+     * picked stays saved and comes back when the app is left.
+     */
+    private boolean noPointer;
+
+    private static boolean refusesPointer(String id) { return isYouTube(id); }
+
+    /** The pad style in use now: the one picked, or the touchpad in place of a pointer where it's refused. */
+    private String padNow() {
+        String m = prefs.padMode();
+        return noPointer && Prefs.pointer(m) ? "touchpad" : m;
+    }
+
+    private void updateNoPointer() {
+        boolean np = refusesPointer(nowOnTv);
+        if (np == noPointer) return;
+        noPointer = np;
+        if (np) { setPointing(false); hid.hold(false); }
+        if (touchpad == null) return;
+        applyPadMode();
+    }
+
+    private void noteOnPads(String text) {
+        for (MiniPad mini : miniPads) if (mini.isShown()) mini.note(text);
+        toastOnce(text);
+    }
+
     private void refreshTiles() {
+        updateNoPointer();
         List<String> tiles = prefs.tiles();
         quickRow.removeAllViews();
         for (int i = 0; i < 3; i++) {
@@ -1860,11 +1926,12 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (last.isEmpty()) for (String e : prefs.recent()) if (!idOf(e).startsWith("input:")) { last = e; break; }
         drawContinue(last);
 
-        // Recent: up to 6 round icons (0.23-beta.18; were 4 named pills), not counting the Continue app.
+        // Recent: 0.23-beta.19: the last 3 apps, newest first, as named pills again (beta.18's icons alone left out the
+        // Continue app and showed too little).
         recentRow.removeAllViews();
         int n = 0;
         for (String e : prefs.recent()) {
-            if (idOf(e).equals(idOf(last)) || idOf(e).startsWith("input:") || n >= 6) continue;
+            if (idOf(e).startsWith("input:") || n >= 3) continue;
             recentRow.addView(recentPill(e));
             n++;
         }
@@ -2142,34 +2209,41 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     }
 
     /**
-     * 0.23-beta.18: a recently opened app as a round icon, no name: a tap opens it, holding shows its name. An app the
-     * TV gives no icon for shows its first letter in a circle.
+     * A recently opened app: its icon (its first letter where the TV gives none) and its name. 0.23-beta.19: back to
+     * named pills; holding one still shows the whole name.
      */
     private View recentPill(String entry) {
         String id = idOf(entry), name = label(entry);
-        FrameLayout b = new FrameLayout(this);
-        TextView letter = letterView(name, 16, 20);
-        b.addView(letter, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout pill = ui.row();
+        pill.setBackground(ui.pressable(ui.surface2, 17));
+        pill.setPadding(ui.dp(5), 0, ui.dp(12), 0);
+        FrameLayout ib = new FrameLayout(this);
+        TextView letter = letterView(name, 11, 6);
+        ib.addView(letter, new FrameLayout.LayoutParams(-1, -1));
         loadIcon(id, bmp -> {
-            b.removeView(letter);
+            ib.removeView(letter);
             ImageView img = new ImageView(this);
             img.setScaleType(ImageView.ScaleType.CENTER_CROP);
             img.setImageDrawable(new BitmapDrawable(getResources(), bmp));
-            b.addView(img, new FrameLayout.LayoutParams(-1, -1));
-            roundClip(img, 20);
+            ib.addView(img, new FrameLayout.LayoutParams(-1, -1));
+            roundClip(img, 6);
         });
-        b.setForeground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(ui.dark ? 0x33FFFFFF : 0x22000000), null, ui.round(Color.WHITE, 20)));
-        b.setClickable(true);
-        b.setContentDescription(name);
-        if (Build.VERSION.SDK_INT >= 26) b.setTooltipText(name);
-        b.setOnClickListener(v -> { tick(); open(entry); });
-        b.setOnLongClickListener(v -> { tick(); toast(name); return true; });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40));
-        lp.setMargins(0, 0, ui.dp(10), 0);
+        pill.addView(ib, sq(24));
+        TextView t = ui.text(name, 13, ui.text, true);
+        t.setPadding(ui.dp(7), 0, 0, 0);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setMaxWidth(ui.dp(120));
+        pill.addView(t);
+        pill.setClickable(true);
+        pill.setContentDescription(name);
+        pill.setOnClickListener(v -> { tick(); open(entry); });
+        pill.setOnLongClickListener(v -> { tick(); toast(name); return true; });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, ui.dp(34));
+        lp.setMargins(0, 0, ui.dp(8), 0);
         lp.gravity = Gravity.CENTER_VERTICAL;
-        b.setLayoutParams(lp);
-        return b;
+        pill.setLayoutParams(lp);
+        return pill;
     }
 
     private static final int[] LETTER_COLOURS = {0xFF4F63D9, 0xFF23885A, 0xFFC2701F, 0xFFA23D6E, 0xFF23799E, 0xFF7550BF};
@@ -2784,8 +2858,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         action(c, "Instant inputs", "Inputs switch straight through the TV's IP Remote", tv.hasIpControl() ? "Paired" : "Pair", this::pairIpControl);
         action(c, "Bluetooth mouse", "Pairing the phone with the TV, once", null, () -> { closePanel(settingsPanel); showPairingHelp(); });
         boolean ytLinked = Lounge.get(this).linked();   // 0.23-beta.18
-        action(c, "YouTube link", ytLinked ? "Linked" + (Lounge.get(this).screenName().isEmpty() ? "" : " with " + Lounge.get(this).screenName())
-                : "See what YouTube plays, and seek it", ytLinked ? "Unlink" : "Link", () -> {
+        action(c, "YouTube link", ytLinked ? "Linked to " + (Lounge.get(this).screenName().isEmpty() ? "YouTube on the TV" : Lounge.get(this).screenName())
+                : "Not linked: see what YouTube plays, and seek it", ytLinked ? "Unlink" : "Link", () -> {
             if (Lounge.get(this).linked()) {
                 new AlertDialog.Builder(this).setTitle("Unlink YouTube?")
                         .setMessage("Playing goes back to the skip slider for YouTube. You can link again any time.")
@@ -2814,6 +2888,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                     if (v > 0) prefs.screenMinutes(v);
                     updateRemoteMode();
                 });
+        resetRow(c, "Remote mode", "backGesture", "volumeKeys", "keepConnectedMin", "screenOn", "screenMinutes");
 
         c = card(p, "Buttons and volume");
         pick(c, "Volume step", "Each press of − + or the phone's buttons",
@@ -2826,6 +2901,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             prefs.set("pauseOnCall", on);
             if (on) askCallPermissions();
         });
+        resetRow(c, "Buttons and volume", "volumeStep", "homeHoldMs", "vibration", "leftHanded", "pauseOnCall");
 
         c = card(p, "Touchpad, mouse and pointing");
         String[] speeds = {"Slow", "Normal", "Fast"};
@@ -2834,6 +2910,12 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         pick(c, "Mouse speed", null, speeds, speedValues, prefs.mouseSpeed(), v -> { prefs.mouseSpeed(v); mousePad.speed = v; });
         // 0.23-beta.6: Point mode turns a fixed angle into the screen's width (30°, or what calibration found).
         action(c, "Calibrate pointing", "Point at the TV's left edge, then its right", Math.round(prefs.pointSpanDeg()) + "°", this::calibratePointing);
+        action(c, "Reset calibration", "Back to the standard 30° across the TV", null, () -> {   // 0.23-beta.19
+            prefs.reset("pointSpanDeg");
+            tv.log("Point mode: calibration reset to 30°");
+            toast("Calibration reset: 30° across the TV");
+            showSettings();
+        });
         pick(c, "Point sensitivity", "After calibration", new String[]{"60%", "80%", "100%", "125%", "150%"},
                 new int[]{60, 80, 100, 125, 150}, prefs.pointSensitivity(), v -> prefs.pointSensitivity(v));
         pick(c, "Steadiness", "Point mode: how much hand shake is ignored", new String[]{"Low", "Medium", "High"},
@@ -2852,6 +2934,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         toggle(c, "Switch by itself", "Mouse for Free My TV, Nuvio, the browser", prefs.autoMouse(), on -> { prefs.set("autoMouse", on); autoApp = ""; });
         toggle(c, "Bluetooth keyboard", "Off: typing goes through the TV's own keyboard, in any language",
                 hid.keyboard(), on -> hid.keyboard(on, btPermitted()));
+        resetRow(c, "Touchpad, mouse and pointing", "touchSpeed", "mouseSpeed", "pointSpanDeg", "pointSensitivity", "steadiness", "recentreOnTouch", "miniPad", "holdNothing", "mouseHoldOk", "invertScroll", "edgeScroll", "autoMouse");
 
         c = card(p, "On the phone");
         toggle(c, "Lock-screen controls", "Volume, play and Home while the TV is on; sources when pulled down",
@@ -2877,7 +2960,13 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         });
         TextView ver = ui.text("Tizen Remote " + version(), 12, ui.text3, false);
         ver.setGravity(Gravity.CENTER);
-        ver.setPadding(0, ui.dp(20), 0, 0);
+        ver.setPadding(0, ui.dp(20), 0, ui.dp(8));
+        int[] taps = {0};
+        ver.setOnClickListener(v -> {   // 0.23-beta.19: ten taps, as Android's developer options, for a factory reset
+            taps[0]++;
+            if (taps[0] >= 10) { taps[0] = 0; confirmFactoryReset(); }
+            else if (taps[0] >= 5) toast((10 - taps[0]) + (10 - taps[0] == 1 ? " tap" : " taps") + " away from a factory reset");
+        });
         p.addView(ver, new LinearLayout.LayoutParams(-1, -2));
 
         settingsPanel = panel;
@@ -3009,6 +3098,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 on -> { prefs.set("blackInRemote", on); rebuildLook(); });
         toggle(c, "Follow the phone", "Light or dark with the phone's own setting", prefs.followPhone(),
                 on -> { prefs.set("followPhone", on); rebuildLook(); });
+        toggle(c, "Show shortcut tiles", "The row of three at the top (inputs and apps)", prefs.getBool("showTiles", true),
+                on -> { prefs.set("showTiles", on); rebuildLook(); });   // 0.23-beta.19
+        resetRow(c, "Look", "theme", "accent", "blackInRemote", "followPhone", "showTiles");
 
         settingRow(c, "Accent colour", "Home, switches and highlights");
         LinearLayout dots = ui.row();
@@ -3067,6 +3159,64 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         return f;
     }
 
+    /** 0.23-beta.19: a "Reset" row at the end of a Settings card: those settings back to how they came. */
+    private void resetRow(LinearLayout c, String section, String... keys) {
+        TextView r = ui.text("Reset " + section.toLowerCase(Locale.ROOT) + " to default", 13, ui.accent, true);
+        r.setPadding(0, ui.dp(10), 0, ui.dp(6));
+        r.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Reset " + section + "?")
+                .setMessage("These settings go back to how they came. Nothing else changes.")
+                .setPositiveButton("Reset", (d, w) -> {
+                    prefs.reset(keys);
+                    tick();
+                    toast(section + ": back to default");
+                    rebuildLook();
+                    showSettings();
+                }).setNegativeButton("Cancel", null).show());
+        c.addView(r);
+    }
+
+    private void confirmFactoryReset() {
+        new AlertDialog.Builder(this).setTitle("Reset the app to factory defaults?")
+                .setMessage("Every setting, pinned app, recent app, the pointing calibration, the YouTube link and the saved "
+                        + "TVs go. The app starts again at its first screen, and the TV will ask you to allow the phone again.")
+                .setPositiveButton("Reset", (d, w) -> factoryReset())
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    /** Everything this app keeps, cleared; then it starts again from the first-run screen. */
+    private void factoryReset() {
+        try { prefs.remoteMode(false); LinkService.stop(this); } catch (RuntimeException ignored) {}
+        try { Controls.hide(this); } catch (RuntimeException ignored) {}
+        try { Lounge.get(this).unlink(); } catch (RuntimeException ignored) {}
+        try { hid.stop(); } catch (RuntimeException ignored) {}
+        try { tv.disconnect(); } catch (RuntimeException ignored) {}
+        try { cancelSleep(); } catch (RuntimeException ignored) {}
+        java.io.File dir = new java.io.File(getApplicationInfo().dataDir, "shared_prefs");
+        String[] files = dir.list();
+        if (files != null) for (String f : files) {
+            if (!f.endsWith(".xml")) continue;
+            getSharedPreferences(f.substring(0, f.length() - 4), MODE_PRIVATE).edit().clear().commit();
+        }
+        deleteTree(getCacheDir());
+        deleteTree(getFilesDir());
+        Intent i = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (i != null) {
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(this, 9, i, android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_CANCEL_CURRENT);
+            android.app.AlarmManager am = (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
+            if (am != null) am.set(android.app.AlarmManager.RTC, System.currentTimeMillis() + 400, pi);
+        }
+        finishAffinity();
+        // The singletons (the TV connection, the YouTube link) hold the old state in memory: a fresh process.
+        h.postDelayed(() -> { android.os.Process.killProcess(android.os.Process.myPid()); }, 200);
+    }
+
+    private static void deleteTree(java.io.File f) {
+        if (f == null || !f.exists()) return;
+        java.io.File[] in = f.listFiles();
+        if (in != null) for (java.io.File c : in) { if (c.isDirectory()) deleteTree(c); c.delete(); }
+    }
+
     private String version() {
         try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return ""; }
     }
@@ -3106,9 +3256,16 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         }
         keepScreen(on && prefs.screenOn());
         // 0.23-beta.6: Remote mode keeps the remote connected in the background (started while the app is on screen).
-        if (on && !tv.host().isEmpty() && isResumed) LinkService.start(this);
-        else if (!on) LinkService.stop(this);
+        // 0.23-beta.19: started or stopped once the taps settle, from the setting as it is then.
+        h.removeCallbacks(applyLink);
+        h.postDelayed(applyLink, 400);
     }
+
+    private final Runnable applyLink = () -> {
+        boolean on = prefs.remoteMode();
+        if (on && !tv.host().isEmpty() && this.isResumed) LinkService.start(this);
+        else if (!on) LinkService.stop(this);
+    };
 
     private final Runnable screenTimeout = () -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
@@ -3987,7 +4144,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     private void updateMouseCover() {
         if (mouseCover == null) return;
-        boolean show = Prefs.pointer(prefs.padMode()) && !hid.connected();
+        boolean show = Prefs.pointer(padNow()) && !hid.connected();
         mouseCover.setVisibility(show ? View.VISIBLE : View.GONE);
         if (!show) return;
         mouseCoverButtons.removeAllViews();
@@ -4124,6 +4281,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 if (--left[0] > 0) return;
                 pollingSince = 0;
                 String now = found[0];
+                if (!now.isEmpty()) prefs.opened(now + "|" + label(now + "|"));   // 0.23-beta.19: Recent hears it too
                 if (now.isEmpty() || now.equals(autoApp) || !isResumed) return;
                 if (SystemClockNow() - lastUse < 8000) return;   // never while the pad is in use: asked again later
                 autoApp = now;
@@ -4202,7 +4360,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private final OneEuro fYaw = new OneEuro(), fPitch = new OneEuro();
     /** While calibrating: the yaw turned so far, in degrees (nothing moves on the TV). */
     private volatile boolean calibrating;
-    private volatile float calYawDeg;
+    private volatile float calYawDeg, calPathDeg;
 
     private Handler sensorHandler() {
         if (sensorHandler == null) {
@@ -4268,7 +4426,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
      * 0.23-beta.9, warm gyro: with Point chosen (the gyro on) and the app in front, the gyroscope and gravity stay on,
      * so both are settled when the thumb lands. While the thumb is up nothing is sent or carried.
      */
-    private boolean warmWanted() { return isResumed && "point".equals(prefs.padMode()); }
+    private boolean warmWanted() { return isResumed && "point".equals(padNow()); }
 
     private void updateWarmGyro() {
         if (sensors == null) return;
@@ -4359,7 +4517,12 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 yaw = wz;
                 pitch = wx;
             }
-            if (calibrating) { calYawDeg += (float) Math.toDegrees(yaw * dt); return; }   // raw yaw, no gain
+            if (calibrating) {   // raw yaw, no gain; and the whole way turned, to tell a clean sweep from a wobble
+                float deg = (float) Math.toDegrees(yaw * dt);
+                calYawDeg += deg;
+                calPathDeg += Math.abs(deg);
+                return;
+            }
             yaw = fYaw.filter(yaw, dt);
             pitch = fPitch.filter(pitch, dt);
             // 0.23-beta.9: with the thumb up (warm gyro), the filter and gravity keep up, but nothing is carried.
@@ -4423,18 +4586,34 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 .setMessage("Hold the phone as you point with it. Point its top at the LEFT edge of the TV picture, then tap Next.")
                 .setPositiveButton("Next", (d, w) -> {
                     left[0] = calYawDeg;
+                    calPathDeg = 0;
                     new AlertDialog.Builder(this).setTitle("Calibrate pointing (2 of 2)")
                             .setMessage("Now point at the RIGHT edge of the picture, then tap Done.")
                             .setPositiveButton("Done", (d2, w2) -> {
-                                float span = Math.abs(calYawDeg - left[0]);
+                                float span = Math.abs(calYawDeg - left[0]), path = calPathDeg;
                                 end.run();
-                                if (span < 8 || span > 120) {
-                                    toast("That measured " + Math.round(span) + "°, which looks wrong. Try again.");
+                                // 0.23-beta.19: a sweep that's too short, too wide, or went back and forth (a third more
+                                // turning than the distance covered) is refused, and the old value stays.
+                                String why = span < 12 ? "too short a sweep" : span > 80 ? "wider than a TV can be"
+                                        : path > span * 1.35f + 3 ? "the phone went back and forth" : null;
+                                long old = Math.round(prefs.pointSpanDeg());
+                                if (why != null) {
+                                    tv.log("Point mode: calibration refused (" + Math.round(span) + "°, " + why + "); kept " + old + "°");
+                                    new AlertDialog.Builder(this).setTitle("Calibration not used")
+                                            .setMessage("That measured " + Math.round(span) + "° (" + why + "). The pointer keeps "
+                                                    + old + "°. Try again with one smooth turn from the left edge to the right edge.")
+                                            .setPositiveButton("OK", null).show();
                                     return;
                                 }
-                                prefs.pointSpanDeg(span);
-                                tv.log("Point mode: calibrated, the screen's width is " + Math.round(span) + "°");
-                                toast("Calibrated: " + Math.round(span) + "° across the TV");
+                                new AlertDialog.Builder(this).setTitle("Use " + Math.round(span) + "°?")
+                                        .setMessage("The TV measured " + Math.round(span) + "° across (it was " + old + "°). A smaller number "
+                                                + "makes the pointer faster.")
+                                        .setPositiveButton("Use it", (d3, w3) -> {
+                                            prefs.pointSpanDeg(span);
+                                            tv.log("Point mode: calibrated, the screen's width is " + Math.round(span) + "°");
+                                            toast("Calibrated: " + Math.round(span) + "° across the TV");
+                                        })
+                                        .setNegativeButton("Keep " + old + "°", null).show();
                             })
                             .setNegativeButton("Cancel", (d2, w2) -> end.run())
                             .setOnCancelListener(x -> end.run())
@@ -4450,7 +4629,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (sensors == null) return;
         sensors.unregisterListener(shake);
         Sensor a = sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
-        if (a != null && isResumed && "point".equals(prefs.padMode())) sensors.registerListener(shake, a, SensorManager.SENSOR_DELAY_UI);
+        if (a != null && isResumed && "point".equals(padNow())) sensors.registerListener(shake, a, SensorManager.SENSOR_DELAY_UI);
     }
 
     private long shakeAt, recentredAt;
@@ -4657,7 +4836,24 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     private int retries;
 
-    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+    /** 0.23-beta.19: a new toast replaces the one showing, so quick taps never leave a queue of stale ones. */
+    private Toast lastToast;
+    private String lastToastText = "";
+    private long lastToastAt;
+
+    private void toast(String s) {
+        if (lastToast != null) lastToast.cancel();
+        lastToast = Toast.makeText(this, s, Toast.LENGTH_SHORT);
+        lastToast.show();
+        lastToastText = s;
+        lastToastAt = SystemClockNow();
+    }
+
+    /** The same text at most every 30 s (a hint that would come back with every redraw). */
+    private void toastOnce(String s) {
+        if (s.equals(lastToastText) && SystemClockNow() - lastToastAt < 30_000) return;
+        toast(s);
+    }
 
     // MARK: - 1.18: the remote away from the app
 

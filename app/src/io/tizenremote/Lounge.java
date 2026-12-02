@@ -105,6 +105,21 @@ final class Lounge {
 
     Now now() { return now; }
 
+    /** 0.23-beta.19: where the link is, in plain words, for the card on Playing ("" when not linked). */
+    private volatile String status = "";
+
+    String status() { return linked() ? status : ""; }
+
+    private void status(String s) {
+        if (s.equals(status)) return;
+        status = s;
+        Listener l = listener;
+        if (l != null) main.post(() -> l.onYouTube(now));
+    }
+
+    /** Event types already logged in this session (each once). */
+    private final java.util.Set<String> seen = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
     private String deviceId() {
         String id = prefs.getString("deviceId", "");
         if (id.isEmpty()) { id = UUID.randomUUID().toString(); prefs.edit().putString("deviceId", id).apply(); }
@@ -131,15 +146,15 @@ final class Lounge {
                             .putLong("expires", s.optLong("expiration", 0)).putString("screenName", name).apply();
                     ok = true;
                     said = name;
-                    log("linked" + (name.isEmpty() ? "" : " with " + name));
+                    log("pairing ok" + (name.isEmpty() ? "" : " (" + name + ")"));
                 }
             } catch (HttpError e) {
                 said = e.code == 404 || e.code == 400 ? "YouTube didn't accept that code. Check it on the TV and try again."
                         : "YouTube didn't answer (" + e.code + "). Try again in a moment.";
-                log("linking refused (HTTP " + e.code + ")");
+                log("pairing refused (HTTP " + e.code + ")");
             } catch (Exception e) {
                 said = "Couldn't reach YouTube. Check the phone's internet connection.";
-                log("linking failed (" + e.getClass().getSimpleName() + ")");
+                log("pairing failed (" + e.getClass().getSimpleName() + ")");
             }
             boolean res = ok;
             String msg = said;
@@ -163,8 +178,9 @@ final class Lounge {
         JSONArray screens = r.optJSONArray("screens");
         JSONObject s = screens == null ? null : screens.optJSONObject(0);
         String fresh = s == null ? "" : s.optString("loungeToken");
-        if (fresh.isEmpty()) throw new IOException("no new token");
+        if (fresh.isEmpty()) { log("token refresh: no token in the answer"); throw new IOException("no new token"); }
         prefs.edit().putString("token", fresh).putLong("expires", s.optLong("expiration", 0)).apply();
+        log("token refreshed");
         return fresh;
     }
 
@@ -186,6 +202,7 @@ final class Lounge {
         sid = null;
         HttpURLConnection c = polling;
         if (c != null) new Thread(c::disconnect, "lounge-close").start();   // never on the main thread
+        status = "";
         setNow(null);
     }
 
@@ -193,8 +210,10 @@ final class Lounge {
         int fails = 0;
         while (running && g == generation) {
             try {
+                status("Connecting to YouTube…");
                 bind();
-                command("getNowPlaying");
+                status("Connected. Play something in YouTube on the TV.");
+                command("getNowPlaying");   // what's on now, even if nothing changes
                 while (running && g == generation && sid != null) {
                     long t0 = SystemClock.uptimeMillis();
                     poll();
@@ -207,7 +226,9 @@ final class Lounge {
                     prefs.edit().putLong("expires", 1).apply();   // asked for a new token next time
                 sid = null;
                 setNow(null);
-                if (fails++ == 0) log("not connected (" + (e instanceof HttpError ? "HTTP " + ((HttpError) e).code : e.getClass().getSimpleName()) + "); trying again");
+                String why = e instanceof HttpError ? "HTTP " + ((HttpError) e).code : e.getMessage() != null && e.getMessage().startsWith("no ") ? e.getMessage() : e.getClass().getSimpleName();
+                status("Couldn't connect to YouTube (" + why + "). Trying again…");
+                if (fails++ == 0) log("not connected (" + why + "); trying again");
                 try { Thread.sleep(Math.min(60_000L, 3000L << Math.min(5, fails - 1))); } catch (InterruptedException ie) { break; }
             }
         }
@@ -219,7 +240,6 @@ final class Lounge {
         q.put("loungeIdToken", token());
         q.put("device", "REMOTE_CONTROL");
         q.put("app", "youtube-desktop");
-        q.put("id", deviceId());
         q.put("VER", "8");
         q.put("v", "2");
         return q;
@@ -240,9 +260,18 @@ final class Lounge {
                 "capabilities", "que,dsdtr,atp", "method", "setPlaylist", "magnaKey", "cloudPairedDevice", "ui", "false",
                 "deviceContext", "user_agent=dunno&window_width_points=&window_height_points=&os_name=android&ms=",
                 "theme", "cl", "loungeIdToken", token);
-        String r = post(BASE + "/bc/bind?" + query(q), body);
+        seen.clear();
+        sid = null;
+        gsession = null;
+        String r;
+        try { r = post(BASE + "/bc/bind?" + query(q), body); }
+        catch (HttpError e) { log("bind failed (HTTP " + e.code + ")"); throw e; }
         parse(new java.io.StringReader(r));
-        if (sid == null || gsession == null) throw new IOException("no session");
+        if (sid == null || gsession == null) {
+            log("bind answered without a session (" + (sid == null ? "no SID" : "no gsessionid") + ", " + r.length() + " characters)");
+            throw new IOException("no session");
+        }
+        log("bind ok");
     }
 
     /** One long poll: the events as they come, until YouTube ends the answer (then it's asked again). */
@@ -262,7 +291,7 @@ final class Lounge {
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("User-Agent", "Mozilla/5.0");
             int code = c.getResponseCode();
-            if (code == 400 || code == 404 || code == 410) { sid = null; return; }   // the session ended: a new one
+            if (code == 400 || code == 404 || code == 410) { log("session ended (HTTP " + code + "), opening a new one"); sid = null; return; }
             if (code < 200 || code >= 300) throw new HttpError(code);
             parse(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
         } finally {
@@ -271,28 +300,36 @@ final class Lounge {
         }
     }
 
-    /** YouTube's "browser channel" answer: a length line, then that many characters of a JSON array of events. */
+    /**
+     * YouTube's "browser channel" answer: a line with a length, then a JSON array of events (over one or more lines).
+     * 0.23-beta.19: read line by line and parsed as soon as the array is whole, as pyytlounge does, rather than by
+     * counting characters (the length counts differently for titles with emoji, which threw the rest off).
+     */
     private void parse(Reader in) throws Exception {
-        StringBuilder line = new StringBuilder();
-        while (true) {
-            line.setLength(0);
-            int ch;
-            while ((ch = in.read()) >= 0 && ch != '\n') line.append((char) ch);
-            if (ch < 0 && line.length() == 0) return;
-            String n = line.toString().trim();
-            if (n.isEmpty()) { if (ch < 0) return; continue; }
-            int size;
-            try { size = Integer.parseInt(n); } catch (NumberFormatException e) { return; }
-            char[] buf = new char[size];
-            int got = 0;
-            while (got < size) {
-                int k = in.read(buf, got, size - got);
-                if (k < 0) break;
-                got += k;
+        java.io.BufferedReader r = in instanceof java.io.BufferedReader ? (java.io.BufferedReader) in : new java.io.BufferedReader(in);
+        StringBuilder chunk = new StringBuilder();
+        boolean inChunk = false;
+        String line;
+        while ((line = r.readLine()) != null) {
+            String t = line.trim();
+            if (!inChunk) {
+                if (t.matches("\\d+")) { inChunk = true; chunk.setLength(0); }
+                else if (t.startsWith("[")) { inChunk = true; chunk.setLength(0); chunk.append(line).append('\n'); if (tryEvents(chunk)) inChunk = false; }
+                continue;
             }
-            try { events(new JSONArray(new String(buf, 0, got))); } catch (Exception ignored) {}
-            if (got < size) return;
+            if (t.matches("\\d+")) { chunk.setLength(0); continue; }   // a chunk that never closed: start again here
+            chunk.append(line).append('\n');
+            if (tryEvents(chunk)) inChunk = false;
         }
+    }
+
+    private boolean tryEvents(StringBuilder chunk) {
+        String t = chunk.toString().trim();
+        if (!t.endsWith("]")) return false;
+        JSONArray a;
+        try { a = new JSONArray(t); } catch (Exception e) { return false; }
+        try { events(a); } catch (Exception e) { log("couldn't read an event (" + e.getClass().getSimpleName() + ")"); }
+        return true;
     }
 
     private void events(JSONArray list) {
@@ -304,13 +341,16 @@ final class Lounge {
             if (ev == null || ev.length() == 0) continue;
             String name = ev.optString(0);
             JSONObject d = ev.optJSONObject(1);
+            if (!"noop".equals(name) && seen.add(name)) log("event: " + name);
             switch (name) {
                 case "c": sid = ev.optString(1, null); break;
                 case "S": gsession = ev.optString(1, null); break;
                 case "nowPlaying": {
                     String id = d == null ? "" : d.optString("videoId", "");
-                    if (id.isEmpty()) { setNow(null); break; }
-                    playing(id, num(d, "currentTime"), num(d, "duration"), state(d));
+                    if (id.isEmpty()) { setNow(null); log("now playing: nothing"); break; }
+                    int st = d.has("state") ? state(d) : 1;   // no state given: it's on, so taken as playing
+                    playing(id, num(d, "currentTime"), num(d, "duration"), st);
+                    log("now playing parsed (state " + st + ", " + Math.round(num(d, "duration")) + " s)");
                     break;
                 }
                 case "onVideoChanged": {
@@ -391,6 +431,7 @@ final class Lounge {
                 StringBuilder b = new StringBuilder(form("count", "1", "ofs", String.valueOf(ofs++), "req0__sc", sc));
                 for (int i = 0; i + 1 < args.length; i += 2) b.append('&').append(form("req0_" + args[i], args[i + 1]));
                 post(BASE + "/bc/bind?" + query(q), b.toString());
+                if ("getNowPlaying".equals(sc)) log("asked for what's playing");
             } catch (Exception e) {
                 log(sc + " not sent (" + (e instanceof HttpError ? "HTTP " + ((HttpError) e).code : e.getClass().getSimpleName()) + ")");
             }
