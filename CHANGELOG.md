@@ -4,10 +4,13 @@
 
 The test build for 1.0. The YouTube link works on the TV since beta.19.
 
-- One now-playing card for Nuvio, YouTube and every other app: the picture (one size, 88 × 50) with the title and
-  its line, Sync at the top right, and the bar (or with Sync off the skip slider) across the card's whole width
-  underneath. YouTube's bar was squeezed to a sliver beside the times and the Sync switch. "Linked with YouTube" is
-  now a small "YouTube link" tag on the channel's line.
+- One now-playing card for Nuvio, YouTube and every other app (rebuilt the same day under the same version, on
+  request): the picture (one size, 88 × 50) with the title and its line beside it, up to two lines each
+  and nothing else there; the bar across the card's whole inner width with the elapsed and remaining times under its
+  two ends (tabular figures), or with Sync off the skip slider; a footer under a thin line with the source on the
+  left ("YouTube link" tag, "Nuvio" or the app's name) and "Sync with TV" on the right. Holding the card shows the
+  whole title. In the first beta.20 build, Sync sat beside the title and cut it and the channel to one short line,
+  and the bar had wide gaps to the times. Nuvio's line no longer ends in "· Nuvio" (it's in the footer).
 - More buttons: with the sheet open, the touchpad sits between the sheet and Close, so Close is where More buttons
   was (at the bottom, above the volume) and nothing jumps between Numbers, Media and TV.
 - Recent leaves out the app the Continue card shows and fills its three places with the next ones.

@@ -1176,65 +1176,89 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         ytPrompt.setVisibility(View.GONE);
         p.addView(ytPrompt, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, 12));
 
-        // 0.23-beta.20: one card for Nuvio, YouTube and every other app: picture, title and line on top with Sync
-        // at the top right, then the bar (or the skip slider) across the card's whole width.
+        // 0.23-beta.20: one card for Nuvio, YouTube and every other app. Top: the picture, and beside it with all the
+        // room the title and its line (two lines each). Then the bar across the card's whole inner width with the times
+        // under its two ends (or, Sync off, the skip slider), and a footer under a thin line: the source on the left,
+        // Sync with TV on the right. Holding the card shows the whole title.
         LinearLayout card = ui.column();
         card.setBackground(ui.outlined(ui.pad, 20, ui.line));
-        card.setPadding(ui.dp(10), ui.dp(10), ui.dp(12), ui.dp(8));
+        card.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(4));
         LinearLayout top = ui.row();
+        top.setGravity(Gravity.TOP);
         nowPoster = new ImageView(this);
         nowPoster.setScaleType(ImageView.ScaleType.CENTER_CROP);
         nowPoster.setBackground(ui.round(ui.surface2, 8));
         roundClip(nowPoster, 8);
         top.addView(nowPoster, new LinearLayout.LayoutParams(ui.dp(88), ui.dp(50)));
         LinearLayout info = ui.column();
-        info.setPadding(ui.dp(12), 0, ui.dp(6), 0);
-        nowTitle = ui.text("", 16, ui.text, true);
-        nowTitle.setSingleLine(true);
+        info.setPadding(ui.dp(12), 0, 0, 0);
+        nowTitle = ui.text("", 15, ui.text, true);
+        nowTitle.setMaxLines(2);
         nowTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        nowTitle.setLineSpacing(0, 1.05f);
         info.addView(nowTitle);
-        LinearLayout subLine = ui.row();
         nowSub = ui.text("", 12, ui.text2, false);
-        nowSub.setSingleLine(true);
+        nowSub.setMaxLines(2);
         nowSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        subLine.addView(nowSub, new LinearLayout.LayoutParams(0, -2, 1));
-        nowChip = ui.text("YouTube link", 10, ui.accent, true);   // 0.23-beta.18; beta.20: small, on the channel's line
-        nowChip.setPadding(ui.dp(6), ui.dp(1), ui.dp(6), ui.dp(1));
-        nowChip.setBackground(ui.round(ui.accentSoft, 8));
-        nowChip.setVisibility(View.GONE);
-        nowChip.setContentDescription("Linked with YouTube");
-        subLine.addView(nowChip, ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 0, 0, 0));
-        info.addView(subLine, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 3, 0, 0));
+        info.addView(nowSub, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 3, 0, 0));
         top.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
-        // The seek bar (Nuvio), or the skip slider (other apps) in its place.
+        card.addView(top, new LinearLayout.LayoutParams(-1, -2));
+
+        // Sync on: the bar at full width, the times under its ends. Sync off: the skip slider.
         nowBarBox = new FrameLayout(this);
-        LinearLayout seekRow = ui.row();
-        nowElapsed = ui.text("0:00", 11, ui.text2, true);
-        seekRow.addView(nowElapsed, new LinearLayout.LayoutParams(ui.dp(40), -2));
+        LinearLayout seekCol = ui.column();
         nowBar = new SeekBarView();
-        seekRow.addView(nowBar, new LinearLayout.LayoutParams(0, ui.dp(36), 1));
+        seekCol.addView(nowBar, new LinearLayout.LayoutParams(-1, ui.dp(40)));
+        LinearLayout times = ui.row();
+        nowElapsed = ui.text("0:00", 11, ui.text2, true);
+        nowElapsed.setFontFeatureSettings("tnum");
+        times.addView(nowElapsed, new LinearLayout.LayoutParams(0, -2, 1));
         nowLeft = ui.text("", 11, ui.text2, true);
+        nowLeft.setFontFeatureSettings("tnum");
         nowLeft.setGravity(Gravity.END);
-        seekRow.addView(nowLeft, new LinearLayout.LayoutParams(ui.dp(46), -2));
-        nowSync = new Switch(this);
-        accentSwitch(nowSync);
-        nowSync.setText("Sync");
-        nowSync.setTextSize(10);
-        nowSync.setTextColor(ui.text3);
-        nowSeekRow = seekRow;
-        nowBarBox.addView(seekRow, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
+        times.addView(nowLeft, new LinearLayout.LayoutParams(0, -2, 1));
+        seekCol.addView(times, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, -4, 0, 0));
+        nowSeekRow = seekCol;
+        nowBarBox.addView(seekCol, new FrameLayout.LayoutParams(-1, -2));
         LinearLayout skipRow = ui.row();
         skipRow.addView(skipButton(Icons.REWIND, "Skip back", "KEY_LEFT"), sq(36));
         Views.Scrub scrub = new Views.Scrub(this, ui, this);
         skipRow.addView(scrub, ui.margins(new LinearLayout.LayoutParams(0, ui.dp(36), 1), 6, 0, 6, 0));
         skipRow.addView(skipButton(Icons.FORWARD, "Skip forward", "KEY_RIGHT"), sq(36));
         nowSkipRow = skipRow;
-        nowBarBox.addView(skipRow, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
-        // 0.23-beta.13: Sync on: the position bar. Off: the skip slider, no times, no jumps.
-        // 0.23-beta.20: Sync at the top right, the bar below across the whole card.
-        top.addView(nowSync, new LinearLayout.LayoutParams(-2, -2));
-        card.addView(top, new LinearLayout.LayoutParams(-1, -2));
-        card.addView(nowBarBox, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(40)), 0, 6, 0, 0));
+        nowBarBox.addView(skipRow, new FrameLayout.LayoutParams(-1, -2));
+        card.addView(nowBarBox, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 8, 0, 0));
+
+        // The footer: the source, and Sync with TV.
+        View line = new View(this);
+        line.setBackgroundColor(ui.line);
+        card.addView(line, ui.margins(new LinearLayout.LayoutParams(-1, Math.max(1, ui.dp(0.75f))), 0, 6, 0, 0));
+        LinearLayout foot = ui.row();
+        nowChip = ui.text("YouTube link", 10, ui.accent, true);   // 0.23-beta.18
+        nowChip.setPadding(ui.dp(6), ui.dp(1), ui.dp(6), ui.dp(1));
+        nowChip.setBackground(ui.round(ui.accentSoft, 8));
+        nowChip.setVisibility(View.GONE);
+        nowChip.setContentDescription("Linked with YouTube");
+        foot.addView(nowChip, new LinearLayout.LayoutParams(-2, -2));
+        nowSource = ui.text("", 12, ui.text3, true);
+        nowSource.setSingleLine(true);
+        nowSource.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        foot.addView(nowSource, new LinearLayout.LayoutParams(0, -2, 1));
+        nowSync = new Switch(this);
+        accentSwitch(nowSync);
+        nowSync.setText("Sync with TV");
+        nowSync.setTextSize(12);
+        nowSync.setTextColor(ui.text2);
+        nowSync.setSwitchPadding(ui.dp(8));
+        foot.addView(nowSync, new LinearLayout.LayoutParams(-2, ui.dp(40)));
+        card.addView(foot, new LinearLayout.LayoutParams(-1, ui.dp(40)));
+        card.setOnLongClickListener(v -> {
+            tick();
+            String t = nowTitle.getText().toString(), sub = nowSub.getText().toString();
+            new AlertDialog.Builder(this).setTitle(t.isEmpty() ? "On the TV" : t).setMessage(sub.isEmpty() ? null : sub)
+                    .setPositiveButton("OK", null).show();
+            return true;
+        });
         skipBox = card;
         p.addView(card, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, 0));
 
@@ -1266,7 +1290,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     // MARK: - 0.23-beta.11: what's playing (Nuvio's "now" over the link)
 
     private ImageView nowPoster;
-    private TextView nowTitle, nowSub, nowElapsed, nowLeft;
+    private TextView nowTitle, nowSub, nowElapsed, nowLeft, nowSource;
     private FrameLayout nowBarBox;
     private View nowSeekRow, nowSkipRow;
     private SeekBarView nowBar;
@@ -1324,12 +1348,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         nowSync.setChecked(sync);
         nowSync.setOnCheckedChangeListener((v, on) -> { prefs.set(syncKey, on); tick(); updateNowCard(); });
         nowChip.setVisibility(yt ? View.VISIBLE : View.GONE);
+        // 0.23-beta.20: the footer names the source; "YouTube link" is its tag.
+        nowSource.setText(yt ? "" : nuvio ? "Nuvio" : nowOnTv.isEmpty() ? "" : nowOnTvName());
         posterShape(yt);
         if (yt) {
             // 0.23-beta.18: YouTube over the link: its thumbnail, title and channel, the bar in step with the TV.
             Lounge.Now y = ytNow;
             nowTitle.setText(y.title.isEmpty() ? "YouTube" : y.title);
             nowSub.setText(y.channel.isEmpty() ? "YouTube" : y.channel);
+            nowSub.setVisibility(View.VISIBLE);
             String url = "https://i.ytimg.com/vi/" + android.net.Uri.encode(y.videoId) + "/mqdefault.jpg";
             if (!url.equals(nowPosterUrl)) {
                 nowPosterUrl = url;
@@ -1344,7 +1371,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             String t = d.isNull("title") ? "" : d.optString("title", "");
             String sub = d.isNull("subtitle") ? "" : d.optString("subtitle", "");
             nowTitle.setText(t.isEmpty() ? "Nuvio" : t);
-            nowSub.setText(sub.isEmpty() ? "Nuvio" : sub + " · Nuvio");
+            nowSub.setText(sub);   // 0.23-beta.20: "Nuvio" is in the footer now
+            nowSub.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
             String url = d.isNull("poster") ? "" : d.optString("poster", "");
             if (!url.equals(nowPosterUrl)) {
                 nowPosterUrl = url;
@@ -1359,6 +1387,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         String id = nowOnTv;
         String name = id.isEmpty() ? "" : nowOnTvName();
         nowTitle.setText(name.isEmpty() ? "Nothing known on the TV" : name);
+        nowSub.setVisibility(View.VISIBLE);
         nowSub.setText(NUVIO.equals(id) ? "Nothing playing in Nuvio right now" : id.startsWith("input:") ? "An input: no player to follow" : "This app doesn't share what's playing");
         nowPoster.setImageDrawable(Icons.of(id.startsWith("input:") ? Icons.MONITOR : Icons.APP, ui.text3, false));
         nowPoster.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
