@@ -725,9 +725,12 @@ final class Views {
     @SuppressLint("ViewConstructor")
     static final class VolumeBar extends View {
         private final Ui ui;
-        private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(Paint.ANTI_ALIAS_FLAG),
+                thumb = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Volume v;
         int level = -1;
+        /** 0.23-beta.18: false while the TV is off: no track, no touch. */
+        boolean enabled = true;
 
         VolumeBar(Context c, Ui ui, Volume v) {
             super(c);
@@ -735,26 +738,35 @@ final class Views {
             this.v = v;
             track.setColor(ui.surface2);
             fill.setColor(ui.text);
+            thumb.setColor(ui.text);
             setContentDescription("Volume");
         }
 
+        /**
+         * 0.23-beta.18: a tap or a drag sets the volume where the finger is, even while the TV's level isn't known yet
+         * (beta.12 to 17 ignored the bar then, and an unread level left it dead and empty).
+         */
         @SuppressLint("ClickableViewAccessibility")
         @Override public boolean onTouchEvent(MotionEvent e) {
-            if (level < 0) return false;
+            if (!enabled || getWidth() <= 0) return false;
             int a = e.getActionMasked();
-            if (a == MotionEvent.ACTION_DOWN) getParent().requestDisallowInterceptTouchEvent(true);
+            if (a == MotionEvent.ACTION_DOWN && getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+            if (a == MotionEvent.ACTION_CANCEL) return true;
             int l = Math.max(0, Math.min(100, Math.round(e.getX() / getWidth() * 100)));
             if (l != level) { level = l; invalidate(); v.set(level); }
             return true;
         }
 
         @Override protected void onDraw(Canvas c) {
-            if (level < 0) return;
+            if (!enabled) return;
             float h = ui.dp(8), cy = getHeight() / 2f;
             RectF t = new RectF(0, cy - h / 2, getWidth(), cy + h / 2);
             c.drawRoundRect(t, h / 2, h / 2, track);
-            RectF f = new RectF(0, cy - h / 2, getWidth() * level / 100f, cy + h / 2);
+            if (level < 0) return;
+            float x = getWidth() * level / 100f;
+            RectF f = new RectF(0, cy - h / 2, Math.max(h, x), cy + h / 2);
             c.drawRoundRect(f, h / 2, h / 2, fill);
+            c.drawCircle(Math.max(ui.dp(7), Math.min(getWidth() - ui.dp(7), x)), cy, ui.dp(7), thumb);
         }
     }
 

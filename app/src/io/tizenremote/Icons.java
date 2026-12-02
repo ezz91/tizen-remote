@@ -36,21 +36,16 @@ final class Icons {
     static final String REWIND = "M11 17l-5-5 5-5 M18 17l-5-5 5-5";
     static final String FORWARD = "M13 17l5-5-5-5 M6 17l5-5-5-5";
     static final String CONTROLS = "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M7 15h10";
-    static final String SKIP = "M5 4l10 8-10 8z M19 5v14";
     static final String UP = "M6 15l6-6 6 6";
     static final String DOWN = "M6 9l6 6 6-6";
     static final String LEFT = "M15 6l-6 6 6 6";
     static final String RIGHT = "M9 6l6 6-6 6";
     static final String CLOSE = "M6 6l12 12 M18 6L6 18";
     static final String SEARCH = "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M20 20l-4-4";
-    static final String MIC = "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z M5 11a7 7 0 0 0 14 0 M12 18v3";
-    static final String PASTE = "M9 3h6v4H9z M7 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-1";
     static final String TOUCHPAD = "M6 5h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z";
     static final String DPAD = "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z";
-    static final String POINTER = "M5 3l14 8-6 2-3 6z";
     static final String MOUSE = "M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6z M12 7v4";
     static final String PHONE = "M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M11 18h2 M21 8a6 6 0 0 1 0 8";
-    static final String MOON = "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z";
     static final String CHEVRON = "M9 6l6 6-6 6";
     // 0.23
     static final String SUBTITLES = "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M7 15h4 M13 15h4 M7 11h10";
@@ -73,7 +68,6 @@ final class Icons {
     // 0.23-beta.9
     static final String PRECH = "M9 14L4 9l5-5 M4 9h11a5 5 0 0 1 0 10h-3";
     static final String TELETEXT = "M4 5h16v14H4z M7 9h10 M7 12h10 M7 15h6";
-    static final String PEN ="M4 20h4L19 9l-4-4L4 16z M14 6l4 4";
 
     /** An icon in the given colour, stroked (filled for solid shapes such as play and pause). */
     static Drawable of(String svg, int color, boolean fill) {

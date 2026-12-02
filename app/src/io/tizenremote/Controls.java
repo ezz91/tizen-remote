@@ -54,7 +54,6 @@ public class Controls extends BroadcastReceiver {
             case "back": tv.key("KEY_RETURN"); break;
             default: break;
         }
-        tv.log("controls: " + cmd);
         // 1.22: Android may close an app it started only for this press as soon as onReceive returns, before the key
         // has gone out. The press is kept open until it has (well under a second when connected, 5 s at most).
         PendingResult r = goAsync();
@@ -138,7 +137,8 @@ public class Controls extends BroadcastReceiver {
         for (int n = 0; n < 3 && n < tiles.size(); n++) {
             String e = tiles.get(n);
             String own = p.tileName(n, Actions.idOf(e));   // 0.23-beta.7: a tile's own name
-            String name = own.isEmpty() ? Actions.nameOf(e) : own;
+            String name = own.isEmpty() ? Prefs.clean(Actions.nameOf(e)) : own;
+            if (name.isEmpty()) name = Actions.idOf(e);   // 0.23-beta.18: never a blank tile
             v.setImageViewBitmap(ids[n][1], tileIcon(c, Actions.idOf(e), color));
             v.setTextViewText(ids[n][2], name);
             v.setContentDescription(ids[n][0], name);

@@ -83,10 +83,6 @@ final class Prefs {
     String pointerKind() { return p.getString("pointerKind", "mouse"); }
     static boolean pointer(String mode) { return "mouse".equals(mode) || "point".equals(mode); }
 
-    /** 1 slow, 2 normal, 3 fast: Point mode's cursor speed. */
-    int pointSpeed() { return p.getInt("pointSpeed", 2); }
-    void pointSpeed(int s) { p.edit().putInt("pointSpeed", s).apply(); }
-
     /** Mouse for Free My TV, Nuvio and the browser, the touchpad (or arrows) for streaming apps. */
     boolean autoMouse() { return p.getBoolean("autoMouse", true); }
     boolean leftHanded() { return p.getBoolean("leftHanded", false); }
@@ -174,7 +170,31 @@ final class Prefs {
         List<String> l = s.isEmpty() ? new ArrayList<>() : new ArrayList<>(Arrays.asList(s.split("\n", -1)));
         while (l.size() < TILES) l.add(l.size() < d.length ? d[l.size()] : "");
         while (l.size() > TILES) l.remove(l.size() - 1);
+        // 0.23-beta.18: an entry whose id is blank or invisible is an empty slot, and a pinned app already pinned
+        // further up is left out (it drew as a blank tile).
+        List<String> seen = new ArrayList<>();
+        for (int i = 0; i < l.size(); i++) {
+            String e = cleanEntry(l.get(i)), id = idOf(e);
+            if (i >= 3 && !id.isEmpty() && seen.contains(id)) e = "";
+            if (!id.isEmpty()) seen.add(id);
+            l.set(i, e);
+        }
         return l;
+    }
+
+    /** 0.23-beta.18: a name or id without invisible characters and without spaces of any kind at either end. */
+    static String clean(String s) {
+        return s == null ? "" : s.replaceAll("[\\p{Cc}\\p{Cf}]", "").replaceAll("^[\\p{Z}\\s]+|[\\p{Z}\\s]+$", "");
+    }
+
+    static String idOf(String e) { int i = e.indexOf('|'); return i < 0 ? e : e.substring(0, i); }
+
+    /** "id|name" cleaned; "" when the id is blank. */
+    static String cleanEntry(String e) {
+        if (e == null) return "";
+        int i = e.indexOf('|');
+        String id = clean(i < 0 ? e : e.substring(0, i)), name = i < 0 ? "" : clean(e.substring(i + 1));
+        return id.isEmpty() ? "" : id + "|" + name;
     }
 
     void tiles(List<String> all) { t().edit().putString("tiles", String.join("\n", all)).apply(); }
@@ -188,21 +208,40 @@ final class Prefs {
     // Recent apps opened from the remote (newest first) and the app before Home
     List<String> recent() {
         String s = t().getString("recent", "");
-        return s.isEmpty() ? new ArrayList<>() : new ArrayList<>(Arrays.asList(s.split("\n")));
+        List<String> out = new ArrayList<>(), ids = new ArrayList<>();
+        if (s.isEmpty()) return out;
+        // 0.23-beta.18: each app once (the same app came back under other names), never a blank id, never an input.
+        for (String raw : s.split("\n")) {
+            String e = cleanEntry(raw), id = idOf(e);
+            if (id.isEmpty() || id.startsWith("input:")) continue;
+            int at = ids.indexOf(id);
+            if (at < 0) { ids.add(id); out.add(e); }
+            else if (out.get(at).endsWith("|") && !e.endsWith("|")) out.set(at, e);   // the one with a name
+        }
+        return out;
     }
 
     void opened(String entry) {
-        if (entry.startsWith("input:") || entry.isEmpty()) return;   // 0.23-beta.7: Recent holds apps only
+        entry = cleanEntry(entry);
+        String id = idOf(entry);
+        if (id.startsWith("input:") || id.isEmpty()) return;   // 0.23-beta.7: Recent holds apps only
         List<String> l = recent();
-        l.remove(entry);
+        for (int i = l.size() - 1; i >= 0; i--) {
+            if (!idOf(l.get(i)).equals(id)) continue;
+            if (entry.endsWith("|")) entry = l.get(i);   // 0.23-beta.18: a nameless entry keeps the name known before
+            l.remove(i);
+        }
         l.add(0, entry);
         while (l.size() > 8) l.remove(l.size() - 1);
         t().edit().putString("recent", String.join("\n", l)).apply();
     }
 
     /** The app on the TV before Home was pressed, "id|name". */
-    String lastApp() { return t().getString("lastApp", ""); }
-    void lastApp(String entry) { t().edit().putString("lastApp", entry).putLong("lastAppAt", System.currentTimeMillis()).apply(); }
+    String lastApp() { return cleanEntry(t().getString("lastApp", "")); }
+    void lastApp(String entry) {
+        entry = cleanEntry(entry);
+        if (entry.isEmpty()) return;   // 0.23-beta.18: never a blank id
+        t().edit().putString("lastApp", entry).putLong("lastAppAt", System.currentTimeMillis()).apply(); }
     /** 0.23: when the app before Home was last opened or left (0 when not known). */
     long lastAppAt() { return t().getLong("lastAppAt", 0); }
 
@@ -212,18 +251,14 @@ final class Prefs {
     long sleepAt() { return p.getLong("sleepAt", 0); }
     void sleepAt(long at) { p.edit().putLong("sleepAt", at).apply(); }
 
-    long leftAt() { return p.getLong("leftAt", 0); }
-    void leftAt(long at) { p.edit().putLong("leftAt", at).apply(); }
 
     String tab() { return p.getString("tab", "remote"); }
     void tab(String t) { p.edit().putString("tab", t).apply(); }
 
-    boolean hintsSeen() { return p.getInt("hints", 0) >= 5; }
-    void hintShown() { p.edit().putInt("hints", p.getInt("hints", 0) + 1).apply(); }
 
     /** Tizen ids of the apps that count as "playing" (a film or video app): the remote opens on Playing for them. */
     static final String[][] PLAYERS = {
-        {"NuvioTV001.NuvioTV"}, {"xvvl3S1TT1.TizenTubeStandalone"}, {"3201907018807", "org.tizen.netflix-app"},
+        {"NuvioTV001.NuvioTV"}, {"xvvl3S1TT1.TizenTubeStandalone"}, {"xvvl3S1TT1.TizenBrewStandalone"}, {"3201907018807", "org.tizen.netflix-app"},
         {"3201910019365", "org.tizen.primevideo"}, {"111299001912", "9Ur5IzDKqV.TizenYouTube"}, {"DiON6xZMEA.disneyplus"},
         {"Ggl33q588H.MBC"}, {"J5PGJgxrjt.WatchIT"}, {"NuvioTV002.Nuvio"}, {"klciSQIYEM.plex"}, {"IkWsFHtOY9.Stremio"}
     };

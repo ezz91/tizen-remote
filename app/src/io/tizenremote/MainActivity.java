@@ -332,6 +332,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         try { if ("playing".equals(id) && nowOnTv.startsWith("input:") && tv != null && tv.connected()) inputOrNuvio(nowOnTv); }
         catch (RuntimeException e) { tv.log("Playing check: " + e); }
         try { updateNowWatch(); } catch (RuntimeException e) { tv.log("Nuvio link: " + e); }   // 0.23-beta.11
+        if (tv != null && tv.connected() && volumeBar != null && volumeBar.level < 0) h.post(readVolume);   // 0.23-beta.18
         for (LinearLayout cell : tabViews) {
             String[] t = (String[]) cell.getTag();
             boolean on = t[0].equals(id);
@@ -1047,7 +1048,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         r.addView(down, sq(40));
         FrameLayout mid = new FrameLayout(this);
         volumeBar = new Views.VolumeBar(this, ui, level -> {
+            if (!tv.connected()) { notSent(); return; }
             tv.setVolume(level);
+            volumeLabel.setVisibility(View.GONE);
             volumeNumber.setText(String.valueOf(level));
             h.removeCallbacks(readVolume);
             h.postDelayed(readVolume, 900);   // the TV may unmute itself on a change: asked again
@@ -1098,17 +1101,35 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         h.postDelayed(readVolume, 900);
     }
 
+    /**
+     * 0.23-beta.18: the TV's volume. Right after connecting or waking, the TV's media renderer (UPnP, port 9197) often
+     * doesn't answer yet, and an unread level used to leave the bar empty and dead until something read it again by
+     * chance. Now it's asked again after 2, 4, 8… s (up to 30 s apart) until it answers, and on every tab change and
+     * return to the app; the bar takes taps and drags meanwhile.
+     */
+    private int volumeMisses;
+
     private final Runnable readVolume = () -> {
+        if (volumeBar == null) return;
+        h.removeCallbacks(this.readVolumeAgain);
         tv.volume(v -> {
-            volumeBar.level = v;
-            volumeBar.invalidate();
-            volumeLabel.setVisibility(v < 0 ? View.VISIBLE : View.GONE);
+            if (v >= 0) {
+                volumeMisses = 0;
+                volumeBar.level = v;
+                volumeBar.invalidate();
+                volumeNumber.setText(String.valueOf(v));
+            } else if (tv.connected() && this.isResumed) {
+                if (volumeMisses++ == 0) tv.log("Volume: the TV's level couldn't be read yet; asking again");
+                h.postDelayed(this.readVolumeAgain, Math.min(30_000, 2000L << Math.min(4, volumeMisses - 1)));
+            }
+            volumeLabel.setVisibility(volumeBar.level < 0 ? View.VISIBLE : View.GONE);
             updateVolumeLabel();
-            volumeNumber.setText(v < 0 ? "" : String.valueOf(v));
         });
         // 0.23-beta.2: and whether the sound is off (UPnP GetMute); when the TV doesn't say, the phone's own count stays.
         tv.mute(m -> { if (m != null) updateMuteIcon(); });
     };
+
+    private final Runnable readVolumeAgain = () -> h.post(readVolume);
 
     private FrameLayout muteButton;
     private ImageView muteIcon;
@@ -1144,6 +1165,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private LinearLayout playingPage() {
         LinearLayout p = ui.column();
         p.setGravity(Gravity.CENTER_HORIZONTAL);
+        ytPrompt = new FrameLayout(this);   // 0.23-beta.18: the YouTube link's explainer, then its code card
+        ytPrompt.setVisibility(View.GONE);
+        p.addView(ytPrompt, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, 12));
 
         LinearLayout card = ui.row();
         card.setBackground(ui.outlined(ui.pad, 20, ui.line));
@@ -1165,6 +1189,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         nowSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
         nowSub.setPadding(0, ui.dp(3), 0, ui.dp(6));
         info.addView(nowSub);
+        nowChip = ui.text("Linked with YouTube", 10, ui.accent, true);   // 0.23-beta.18
+        nowChip.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2));
+        nowChip.setBackground(ui.round(ui.accentSoft, 9));
+        nowChip.setVisibility(View.GONE);
+        info.addView(nowChip, ui.margins(new LinearLayout.LayoutParams(-2, -2), 0, 0, 0, 4));
         // The seek bar (Nuvio), or the skip slider (other apps) in its place.
         nowBarBox = new FrameLayout(this);
         LinearLayout seekRow = ui.row();
@@ -1272,14 +1301,34 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** The card: Nuvio's title, episode and poster with the seek bar; else the app in front and the skip slider. */
     private void updateNowCard() {
         if (nowTitle == null) return;
+        updateYtPrompt();
         org.json.JSONObject d = nowData;
-        boolean nuvio = d != null, sync = prefs.getBool("sync:" + NUVIO, true);
-        nowSeekRow.setVisibility(nuvio && sync ? View.VISIBLE : View.GONE);
-        nowSkipRow.setVisibility(nuvio && sync ? View.GONE : View.VISIBLE);
-        nowSync.setVisibility(nuvio ? View.VISIBLE : View.GONE);
+        boolean nuvio = d != null, yt = ytMode(), followed = nuvio || yt;
+        String syncKey = syncKey();
+        boolean sync = prefs.getBool(syncKey, true);
+        nowSeekRow.setVisibility(followed && sync ? View.VISIBLE : View.GONE);
+        nowSkipRow.setVisibility(followed && sync ? View.GONE : View.VISIBLE);
+        nowSync.setVisibility(followed ? View.VISIBLE : View.GONE);
         nowSync.setOnCheckedChangeListener(null);
         nowSync.setChecked(sync);
-        nowSync.setOnCheckedChangeListener((v, on) -> { prefs.set("sync:" + NUVIO, on); tick(); updateNowCard(); });
+        nowSync.setOnCheckedChangeListener((v, on) -> { prefs.set(syncKey, on); tick(); updateNowCard(); });
+        nowChip.setVisibility(yt ? View.VISIBLE : View.GONE);
+        posterShape(yt);
+        if (yt) {
+            // 0.23-beta.18: YouTube over the link: its thumbnail, title and channel, the bar in step with the TV.
+            Lounge.Now y = ytNow;
+            nowTitle.setText(y.title.isEmpty() ? "YouTube" : y.title);
+            nowSub.setText(y.channel.isEmpty() ? "YouTube" : y.channel);
+            String url = "https://i.ytimg.com/vi/" + android.net.Uri.encode(y.videoId) + "/mqdefault.jpg";
+            if (!url.equals(nowPosterUrl)) {
+                nowPosterUrl = url;
+                nowPoster.setImageDrawable(null);
+                loadPoster(url, bmp -> { if (url.equals(nowPosterUrl)) nowPoster.setImageDrawable(new BitmapDrawable(getResources(), bmp)); });
+            }
+            if (playIcon != null) playIcon.setImageDrawable(Icons.of(y.playing() ? Icons.PAUSE : Icons.PLAY, ui.dark ? 0xFF111111 : Color.WHITE, true));
+            updateNowBar();
+            return;
+        }
         if (nuvio) {
             String t = d.isNull("title") ? "" : d.optString("title", "");
             String sub = d.isNull("subtitle") ? "" : d.optString("subtitle", "");
@@ -1308,15 +1357,144 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** Elapsed, −remaining and the bar: from the last "now", moved on smoothly while it plays (with Sync on). */
     private void updateNowBar() {
         org.json.JSONObject d = nowData;
-        if (d == null || nowBar == null || nowBar.dragging) return;
-        if (!prefs.getBool("sync:" + NUVIO, true)) return;
-        long dur = d.optLong("durationMs");
-        long pos = d.optLong("positionMs") + (d.optBoolean("playing") ? SystemClockNow() - nowAt : 0);
+        Lounge.Now y = ytMode() ? ytNow : null;
+        if ((d == null && y == null) || nowBar == null || nowBar.dragging) return;
+        if (!prefs.getBool(syncKey(), true)) return;
+        long dur = y != null ? (long) (y.duration * 1000) : d.optLong("durationMs");
+        long pos = y != null ? (long) (y.position() * 1000) : d.optLong("positionMs") + (d.optBoolean("playing") ? SystemClockNow() - nowAt : 0);
         if (dur > 0) pos = Math.min(pos, dur);
         nowPoster.setScaleType(ImageView.ScaleType.CENTER_CROP);
         nowBar.set(pos, dur);
         nowElapsed.setText(clock(pos));
         nowLeft.setText(dur > 0 ? "−" + clock(dur - pos) : "");
+    }
+
+    // MARK: - 0.23-beta.18: the YouTube link (YouTube's own "Link with TV code"; see Lounge)
+
+    private FrameLayout ytPrompt;
+    private TextView nowChip;
+    private Lounge.Now ytNow;
+    private boolean ytEntering, ytNotNow;
+    private int ytPromptShown = -1;
+    private final Lounge.Listener ytListener = this::onYouTube;
+
+    /** Official YouTube, its Tizen id and process, and TizenBrew's apps (TizenTube loads YouTube's own TV app). */
+    static final String[] YOUTUBE_IDS = {
+        "111299001912", "9Ur5IzDKqV.TizenYouTube", "com.samsung.tv.cobalt-yt",
+        "xvvl3S1TT1.TizenTubeStandalone", "xvvl3S1TT1.TizenBrewStandalone", "xvvl3S1TT1.TizenBrew"
+    };
+
+    static boolean isYouTube(String id) {
+        if (id == null || id.isEmpty()) return false;
+        for (String y : YOUTUBE_IDS) if (y.equals(id)) return true;
+        String i = id.toLowerCase(Locale.ROOT);
+        return i.startsWith("xvvl3s1tt1.") || i.contains("tizentube") || i.contains("tizenbrew") || i.contains("youtube");
+    }
+
+    /** YouTube's card shows while it has a video (playing, paused or loading), whichever app is in front; Nuvio first. */
+    private boolean ytMode() {
+        Lounge.Now y = ytNow;
+        return nowData == null && y != null && y.state >= 1 && y.state <= 3;
+    }
+
+    private String syncKey() { return ytMode() ? "sync:youtube" : "sync:" + NUVIO; }
+
+    private void onYouTube(Lounge.Now n) {
+        ytNow = n;
+        updateNowCard();
+    }
+
+    /** A wide thumbnail for YouTube, a tall poster for Nuvio. */
+    private void posterShape(boolean wide) {
+        if (nowPoster == null) return;
+        ViewGroup.LayoutParams lp = nowPoster.getLayoutParams();
+        int w = ui.dp(wide ? 96 : 52), hh = ui.dp(wide ? 54 : 74);
+        if (lp != null && (lp.width != w || lp.height != hh)) { lp.width = w; lp.height = hh; nowPoster.setLayoutParams(lp); }
+    }
+
+    /**
+     * The explainer the first time YouTube is on the TV and the link isn't made (Link with TV code, Not now, Don't ask
+     * again), and the code card. Both sit above the card on Playing; the mini touchpad stays below.
+     */
+    private void updateYtPrompt() {
+        if (ytPrompt == null) return;
+        Lounge yt = Lounge.get(this);
+        int want = yt.linked() ? 0 : ytEntering ? 2
+                : isYouTube(nowOnTv) && !ytNotNow && !prefs.getBool("ytNever", false) ? 1 : 0;
+        if (want == ytPromptShown) return;
+        ytPromptShown = want;
+        ytPrompt.removeAllViews();
+        ytPrompt.setVisibility(want == 0 ? View.GONE : View.VISIBLE);
+        if (want == 0) return;
+        LinearLayout card = ui.column();
+        card.setBackground(ui.outlined(ui.pad, 20, ui.line));
+        card.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
+        LinearLayout buttons = ui.row();
+        if (want == 1) {
+            card.addView(ui.text("See what's playing in YouTube", 16, ui.text, true));
+            TextView t = ui.text("Link the remote with YouTube on the TV: the video's title and picture here, a bar you can "
+                    + "drag to jump, and Pause that stays in step. No account or sign-in, no extra permissions.", 13, ui.text2, false);
+            t.setLineSpacing(0, 1.15f);
+            card.addView(t, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 6, 0, 12));
+            buttons.addView(chip("Link with TV code", true, v -> { tick(); ytEntering = true; updateYtPrompt(); }));
+            buttons.addView(chip("Not now", false, v -> { tick(); ytNotNow = true; updateYtPrompt(); }));
+            HorizontalScrollView hs = new HorizontalScrollView(this);
+            hs.setHorizontalScrollBarEnabled(false);
+            hs.addView(buttons);
+            card.addView(hs);
+            TextView never = ui.text("Don't ask again", 12, ui.text3, true);
+            never.setPadding(0, ui.dp(10), 0, 0);
+            never.setOnClickListener(v -> { tick(); prefs.set("ytNever", true); updateYtPrompt(); toast("YouTube link is in Settings whenever you want it"); });
+            card.addView(never);
+        } else {
+            card.addView(ui.text("Link with TV code", 16, ui.text, true));
+            TextView t = ui.text("1. On the TV, in YouTube, open Settings, then Link with TV code.\n2. Type the 12-digit code it shows.", 13, ui.text2, false);
+            t.setLineSpacing(0, 1.2f);
+            card.addView(t, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 6, 0, 10));
+            EditText code = new EditText(this);
+            code.setHint("123 456 789 012");
+            code.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+            code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(12)});
+            code.setTextColor(ui.text);
+            code.setHintTextColor(ui.text3);
+            code.setTextSize(18);
+            code.setLetterSpacing(0.15f);
+            code.setBackground(ui.round(ui.surface, 12));
+            code.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+            card.addView(code, new LinearLayout.LayoutParams(-1, ui.dp(46)));
+            TextView err = ui.text("", 12, ui.danger, false);
+            err.setVisibility(View.GONE);
+            card.addView(err, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 6, 0, 0));
+            TextView link = chip("Link", true, null);
+            link.setOnClickListener(v -> {
+                tick();
+                String digits = code.getText().toString().replaceAll("[^0-9]", "");
+                if (digits.length() != 12) { err.setText("The code has 12 digits."); err.setVisibility(View.VISIBLE); return; }
+                link.setEnabled(false);
+                link.setText("Linking…");
+                yt.pair(digits, (ok, msg) -> {
+                    link.setEnabled(true);
+                    link.setText("Link");
+                    if (!ok) { err.setText(msg); err.setVisibility(View.VISIBLE); return; }
+                    hideKeyboard(code);
+                    ytEntering = false;
+                    toast(msg.isEmpty() ? "Linked with YouTube" : "Linked with " + msg);
+                    Lounge.get(this).start(ytListener);
+                    updateYtPrompt();
+                });
+            });
+            buttons.addView(link);
+            buttons.addView(chip("Cancel", false, v -> { tick(); hideKeyboard(code); ytEntering = false; ytNotNow = true; updateYtPrompt(); }));
+            card.addView(buttons, ui.margins(new LinearLayout.LayoutParams(-2, -2), 0, 12, 0, 0));
+        }
+        ytPrompt.addView(card, new FrameLayout.LayoutParams(-1, -2));
+    }
+
+    private void hideKeyboard(View v) {
+        try {
+            android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (im != null) im.hideSoftInputFromWindow(v.getWindowToken(), 0);
+        } catch (RuntimeException ignored) {}
     }
 
     private static String clock(long ms) {
@@ -1378,7 +1556,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                     if (!dragging) return true;   // a tap: no jump
                     long to = at(dragX);
                     dragging = false;
-                    try { tv.nuvioTell(new org.json.JSONObject().put("t", "seek").put("positionMs", to)); } catch (Exception ignored) {}
+                    if (ytMode()) Lounge.get(MainActivity.this).seek(to / 1000.0);   // 0.23-beta.18
+                    else try { tv.nuvioTell(new org.json.JSONObject().put("t", "seek").put("positionMs", to)); } catch (Exception ignored) {}
                     tick();
                     // Shown there at once; Nuvio's next "now" confirms it.
                     if (nowData != null) try { nowData.put("positionMs", to); nowAt = SystemClockNow(); } catch (Exception ignored) {}
@@ -1533,10 +1712,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         hs.setHorizontalScrollBarEnabled(false);
         recentRow = ui.row();
         hs.addView(recentRow);
-        recent.addView(hs, ui.margins(new LinearLayout.LayoutParams(0, ui.dp(34), 1), 10, 0, 0, 0));
+        recent.addView(hs, ui.margins(new LinearLayout.LayoutParams(0, ui.dp(44), 1), 10, 0, 0, 0));
         recent.setContentDescription("Recently opened");
         recentLine = recent;
-        p.addView(recent, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(34)), 4, 14, 0, 0));
+        p.addView(recent, ui.margins(new LinearLayout.LayoutParams(-1, ui.dp(44)), 4, 14, 0, 0));
 
         View pinnedLabel = sectionLabel("PINNED");
         p.addView(pinnedLabel, ui.margins(new LinearLayout.LayoutParams(-2, -2), 6, 20, 0, 10));
@@ -1681,11 +1860,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (last.isEmpty()) for (String e : prefs.recent()) if (!idOf(e).startsWith("input:")) { last = e; break; }
         drawContinue(last);
 
-        // Recent: up to 4 small pills, not counting the Continue app.
+        // Recent: up to 6 round icons (0.23-beta.18; were 4 named pills), not counting the Continue app.
         recentRow.removeAllViews();
         int n = 0;
         for (String e : prefs.recent()) {
-            if (idOf(e).equals(idOf(last)) || idOf(e).startsWith("input:") || n >= 4) continue;
+            if (idOf(e).equals(idOf(last)) || idOf(e).startsWith("input:") || n >= 6) continue;
             recentRow.addView(recentPill(e));
             n++;
         }
@@ -1718,15 +1897,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             row.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
             return card;
         }
-        String id = idOf(entry), name = cleanName(nameOf(entry));
-        if (name.isEmpty() || name.equals(id)) name = appName(id);   // 0.23-beta.14: the same names the tiles use
+        String id = idOf(entry), name = label(entry);   // 0.23-beta.14: the same names the tiles use
         FrameLayout ib = new FrameLayout(this);
-        ib.setBackground(ui.round(ui.surface2, 14));
         ImageView img = new ImageView(this);
-        img.setImageDrawable(Icons.of(Icons.APP, ui.text2, false));
-        ib.addView(img, new FrameLayout.LayoutParams(ui.dp(26), ui.dp(26), Gravity.CENTER));
+        TextView letter = letterView(name, 22, 14);   // 0.23-beta.18
+        ib.addView(letter, new FrameLayout.LayoutParams(-1, -1));
         row.addView(ib, sq(56));
         loadIcon(id, bmp -> {
+            ib.removeView(letter);
+            if (img.getParent() == null) ib.addView(img);
             img.setImageDrawable(new BitmapDrawable(getResources(), bmp));
             img.setLayoutParams(new FrameLayout.LayoutParams(ui.dp(56), ui.dp(56), Gravity.CENTER));
             roundClip(img, 14);
@@ -1962,27 +2141,56 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         }, "poster").start();
     }
 
-    /** A small dashed pill for a recently opened app or input: its mini icon and name. */
+    /**
+     * 0.23-beta.18: a recently opened app as a round icon, no name: a tap opens it, holding shows its name. An app the
+     * TV gives no icon for shows its first letter in a circle.
+     */
     private View recentPill(String entry) {
-        String id = idOf(entry);
-        LinearLayout pill = ui.row();
-        pill.setBackground(ui.pressable(ui.surface2, 17));   // 0.23-beta.7: a plain filled pill
-        pill.setPadding(ui.dp(5), 0, ui.dp(12), 0);
-        ImageView img = new ImageView(this);
-        img.setImageDrawable(Icons.of(id.startsWith("input:") ? Icons.MONITOR : Icons.APP, ui.text2, false));
-        pill.addView(img, sq(22));
-        if (!id.startsWith("input:")) loadIcon(id, bmp -> { img.setImageDrawable(new BitmapDrawable(getResources(), bmp)); roundClip(img, 6); });
-        TextView t = ui.text(displayName(entry), 13, ui.text, true);
-        t.setPadding(ui.dp(7), 0, 0, 0);
-        t.setSingleLine(true);
-        pill.addView(t);
-        pill.setClickable(true);
-        pill.setContentDescription(displayName(entry));
-        pill.setOnClickListener(v -> { tick(); open(entry); });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, ui.dp(34));
-        lp.setMargins(0, 0, ui.dp(8), 0);
-        pill.setLayoutParams(lp);
-        return pill;
+        String id = idOf(entry), name = label(entry);
+        FrameLayout b = new FrameLayout(this);
+        TextView letter = letterView(name, 16, 20);
+        b.addView(letter, new FrameLayout.LayoutParams(-1, -1));
+        loadIcon(id, bmp -> {
+            b.removeView(letter);
+            ImageView img = new ImageView(this);
+            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            img.setImageDrawable(new BitmapDrawable(getResources(), bmp));
+            b.addView(img, new FrameLayout.LayoutParams(-1, -1));
+            roundClip(img, 20);
+        });
+        b.setForeground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(ui.dark ? 0x33FFFFFF : 0x22000000), null, ui.round(Color.WHITE, 20)));
+        b.setClickable(true);
+        b.setContentDescription(name);
+        if (Build.VERSION.SDK_INT >= 26) b.setTooltipText(name);
+        b.setOnClickListener(v -> { tick(); open(entry); });
+        b.setOnLongClickListener(v -> { tick(); toast(name); return true; });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40));
+        lp.setMargins(0, 0, ui.dp(10), 0);
+        lp.gravity = Gravity.CENTER_VERTICAL;
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private static final int[] LETTER_COLOURS = {0xFF4F63D9, 0xFF23885A, 0xFFC2701F, 0xFFA23D6E, 0xFF23799E, 0xFF7550BF};
+
+    /** 0.23-beta.18: an app's first letter on a colour of its own, where the TV gives no icon (never a blank one). */
+    private TextView letterView(String name, int sp, float radiusDp) {
+        String n = Prefs.clean(name);
+        String first = n.isEmpty() ? "?" : new String(Character.toChars(n.codePointAt(0))).toUpperCase(Locale.ROOT);
+        TextView t = ui.text(first, sp, Color.WHITE, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(ui.round(LETTER_COLOURS[Math.abs(n.hashCode() % LETTER_COLOURS.length)], radiusDp));
+        t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return t;
+    }
+
+    /** 0.23-beta.18: what an entry is called on screen: its own name, the TV's, a known one, else its id; never blank. */
+    private String label(String entry) {
+        String id = Prefs.clean(idOf(entry)), name = Prefs.clean(nameOf(entry));
+        if (name.isEmpty() || name.equals(id)) name = appName(id);
+        if (name.isEmpty()) name = id.isEmpty() ? "App" : id;
+        return name;
     }
 
     /** An empty pinned slot: tap to pick an app for it. */
@@ -2043,7 +2251,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (id.startsWith("input:") && name.replace(" ", "").equalsIgnoreCase("HDMI" + id.substring(6))) {
             try { String n = tv.inputName(Integer.parseInt(id.substring(6))); if (!n.isEmpty()) return n; } catch (NumberFormatException ignored) {}
         }
-        return name;
+        return id.startsWith("input:") && !Prefs.clean(name).isEmpty() ? name : label(entry);
     }
 
     private TextView chip(String label, boolean strong, View.OnClickListener l) {
@@ -2062,12 +2270,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private View tileView(String entry, int index, boolean quick) {
         String id = idOf(entry), name = nameOf(entry);
         // 0.23-beta.12: an app saved without a name (the TV's list had none): the TV's name for it, a known one, or its id.
-        String stored = name;
         name = cleanName(name);
         if (!id.isEmpty() && !id.startsWith("input:") && (name.isEmpty() || name.equals(id))) {
             name = appName(id);
-            // 0.23-beta.14: say what this pin holds, once, so it can be told apart.
-            if (loggedPins.add(index + ":" + entry)) tv.log("Pinned tile " + (index + 1) + ": stored id \"" + id + "\", name \"" + stored + "\"; shown as \"" + name + "\"");
         }
         if (name.isEmpty()) name = id.isEmpty() ? "App" : id;
         // An input still called "HDMI n": the TV's own name for it, where it has one (a console's, over HDMI-CEC).
@@ -2094,9 +2299,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 img.setImageDrawable(Icons.of(console ? Icons.GAMEPAD : Icons.MONITOR, ui.text, false));
                 ib.addView(img, new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
             } else {
-                img.setImageDrawable(Icons.of(Icons.APP, ui.text2, false));
-                ib.addView(img, new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
+                TextView letter = letterView(name, 18, 13);   // 0.23-beta.18: never a blank play icon
+                ib.addView(letter, new FrameLayout.LayoutParams(-1, -1));
                 loadIcon(id, bmp -> {
+                    ib.removeView(letter);
+                    if (img.getParent() == null) ib.addView(img, new FrameLayout.LayoutParams(ui.dp(32), ui.dp(32), Gravity.CENTER));
                     img.setImageDrawable(new BitmapDrawable(getResources(), bmp));
                     img.setLayoutParams(new FrameLayout.LayoutParams(ui.dp(32), ui.dp(32), Gravity.CENTER));
                     roundClip(img, 9);
@@ -2112,10 +2319,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             img.setImageDrawable(Icons.of(console ? Icons.GAMEPAD : Icons.MONITOR, Color.WHITE, false));
             ib.addView(img, new FrameLayout.LayoutParams(ui.dp(quick ? 18 : 24), ui.dp(quick ? 18 : 24), Gravity.CENTER));
         } else {
-            ib.setBackground(ui.round(ui.surface2, quick ? 10 : 12));
-            img.setImageDrawable(Icons.of(Icons.APP, ui.text2, false));
-            ib.addView(img, new FrameLayout.LayoutParams(ui.dp(quick ? 18 : 24), ui.dp(quick ? 18 : 24), Gravity.CENTER));
+            TextView letter = letterView(name, 14, 10);   // 0.23-beta.18
+            ib.addView(letter, new FrameLayout.LayoutParams(-1, -1));
             loadIcon(id, bmp -> {
+                ib.removeView(letter);
+                if (img.getParent() == null) ib.addView(img);
                 ib.setBackground(null);
                 img.setImageDrawable(new BitmapDrawable(getResources(), bmp));
                 img.setLayoutParams(new FrameLayout.LayoutParams(ui.dp(box), ui.dp(box), Gravity.CENTER));
@@ -2154,15 +2362,15 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         return t;
     }
 
-    private final java.util.HashSet<String> loggedPins = new java.util.HashSet<>();
 
     /** A name without invisible characters (zero-width, control) or edge spaces. */
     private static String cleanName(String n) {
-        return n == null ? "" : n.replaceAll("[\\p{Cc}\\p{Cf}]", "").trim();
+        return Prefs.clean(n);   // 0.23-beta.18: also spaces of every kind (a no-break space drew a blank name)
     }
 
     /** An app's name: the TV's list, the remote's list of known apps, else its id. */
     private String appName(String id) {
+        if (Tv.FREE_MY_TV.equals(id)) return "Free My TV";   // 0.23-beta.18: sideloaded, so often missing from the TV's list
         for (Tv.App a : tv.apps()) if (a.id.equals(id) && !cleanName(a.name).isEmpty()) return cleanName(a.name);
         for (String[] k : Tv.KNOWN_APPS) if (k[0].equals(id) || k.length > 2 && k[2].equals(id)) return k[1];
         return id;
@@ -2575,6 +2783,21 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         action(c, tv.tvName(), "Switch, add or remove a TV", null, () -> { closePanel(settingsPanel); showTvs(); });
         action(c, "Instant inputs", "Inputs switch straight through the TV's IP Remote", tv.hasIpControl() ? "Paired" : "Pair", this::pairIpControl);
         action(c, "Bluetooth mouse", "Pairing the phone with the TV, once", null, () -> { closePanel(settingsPanel); showPairingHelp(); });
+        boolean ytLinked = Lounge.get(this).linked();   // 0.23-beta.18
+        action(c, "YouTube link", ytLinked ? "Linked" + (Lounge.get(this).screenName().isEmpty() ? "" : " with " + Lounge.get(this).screenName())
+                : "See what YouTube plays, and seek it", ytLinked ? "Unlink" : "Link", () -> {
+            if (Lounge.get(this).linked()) {
+                new AlertDialog.Builder(this).setTitle("Unlink YouTube?")
+                        .setMessage("Playing goes back to the skip slider for YouTube. You can link again any time.")
+                        .setPositiveButton("Unlink", (dl, w) -> { Lounge.get(this).unlink(); ytNow = null; closePanel(settingsPanel); updateNowCard(); toast("YouTube unlinked"); })
+                        .setNegativeButton("Cancel", null).show();
+            } else {
+                closePanel(settingsPanel);
+                ytEntering = true;
+                showTab("playing");
+                updateYtPrompt();
+            }
+        });
         action(c, "TV settings", "Opens them on the TV", null, () -> { tv.key("KEY_MENU"); closePanel(settingsPanel); });
 
         c = card(p, "Remote mode");
@@ -2627,8 +2850,6 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         toggle(c, "Invert scrolling", null, prefs.invertScroll(), on -> { prefs.set("invertScroll", on); updateInvertButton(); });
         toggle(c, "Edge scroll", "Cursor kept at the screen's edge scrolls", prefs.edgeScroll(), on -> prefs.set("edgeScroll", on));
         toggle(c, "Switch by itself", "Mouse for Free My TV, Nuvio, the browser", prefs.autoMouse(), on -> { prefs.set("autoMouse", on); autoApp = ""; });
-        toggle(c, "Bluetooth wake", "Power can turn the TV on over Bluetooth (off if the mouse misbehaves)",
-                hid.btWake(), on -> hid.btWake(on, btPermitted()));
         toggle(c, "Bluetooth keyboard", "Off: typing goes through the TV's own keyboard, in any language",
                 hid.keyboard(), on -> hid.keyboard(on, btPermitted()));
 
@@ -2645,24 +2866,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
         c = card(p, "Help");
         action(c, "Replay tour", "The short tour of the remote", null, () -> { closePanel(settingsPanel); startTour(); });
-        // 0.23-beta.4: does the TV let our Nuvio build and the phone talk (the app-to-app channel)? Nuvio open on the TV.
-        action(c, "Test Nuvio link", "With Nuvio open on the TV: asks it what it's showing", null, () -> {
-            if (tv.host().isEmpty()) { toast("Pick a TV first"); return; }
-            toast("Asking Nuvio…");
-            tv.nuvioLinkTest((why, pong) -> {
-                String msg;
-                if (pong != null) {
-                    String screen = pong.optString("screen", ""), shown = pong.isNull("title") ? "" : pong.optString("title", "");
-                    msg = "Nuvio link works: " + (screen.isEmpty() ? "?" : screen) + " · " + (shown.isEmpty() ? "no title" : shown)
-                            + (pong.has("v") ? "\n(Nuvio " + pong.optString("v") + ")" : "");
-                } else {
-                    msg = "Nuvio link doesn't work: " + why + "\n\nThe details are in the Connection log.";
-                }
-                new AlertDialog.Builder(this).setTitle("Nuvio link").setMessage(msg).setPositiveButton("OK", null).show();
-            });
-        });
-        action(c, "Wake test", "Try each way of turning the TV on, one at a time", null, this::wakeTest);
-        action(c, "Connection log", "What the TV answered, for testing", null, () -> {
+        action(c, "Connection log", "What happened with the TV: errors and the main events", null, () -> {
             TextView t = ui.text(tv.logText().isEmpty() ? "Nothing yet." : tv.logText(), 11, ui.text2, false);
             t.setTypeface(Typeface.MONOSPACE);
             t.setTextIsSelectable(true);
@@ -2955,12 +3159,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     // MARK: - Power, wake and the sleep timer
 
     private void wakeUp() {
-        // 0.23-beta.15: Bluetooth wake and IP Control's power-on alongside the network wake.
-        hid.wake(tv::log);
+        // IP Control's power-on alongside the network wake (0.23-beta.18: Bluetooth wake removed; it never woke the TV).
         tv.ipControlPowerOn(ok -> {});
         if (tv.macs().isEmpty()) {
             tv.log("Wake: no MAC address saved for this TV yet (the network wake needs one)");
-            toast("Trying Bluetooth. For the network wake, turn the TV on once with its remote so the phone learns its address.");
+            toast("Turn the TV on once with its remote, so the phone learns its address for waking it.");
             tv.waitForOn(15_000, ok -> { if (ok) { toast("TV is on"); launchHomeWhenConnected = true; tv.connect(); } });
             return;
         }
@@ -2980,47 +3183,6 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             launchHomeWhenConnected = true;
             tv.connect();
         });
-    }
-
-    /**
-     * 0.23-beta.15: one way at a time, with the TV off: Network wake, Bluetooth wake or IP Control. Each then waits up
-     * to 15 s for the TV to answer and says "worked" or "no answer"; the details go to the Connection log.
-     */
-    private void wakeTest() {
-        String[] ways = {"Network wake (Wi-Fi, up to 60 s)", "Standby key (KEY_POWER to a TV in standby)",
-                "Bluetooth wake (as the TV's mouse)", "IP Control power-on"};
-        LinearLayout box = ui.column();
-        box.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), 0);
-        TextView tip = ui.text("Tip: try again within 30 seconds of turning the TV off; if that works but later doesn't, "
-                + "the TV's Wi-Fi sleeps deeply and only a network cable or SmartThings can wake it.", 13, ui.text2, false);
-        tip.setLineSpacing(0, 1.15f);
-        box.addView(tip, ui.margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, 8));
-        AlertDialog[] dlg = new AlertDialog[1];
-        for (int i = 0; i < ways.length; i++) {
-            final int which = i;
-            TextView row = ui.text(ways[i], 15, ui.text, true);
-            row.setPadding(ui.dp(4), ui.dp(14), ui.dp(4), ui.dp(14));
-            row.setBackground(ui.pressable(ui.bg, 10));
-            row.setOnClickListener(v -> { dlg[0].dismiss(); runWakeTest(ways[which], which); });
-            box.addView(row);
-        }
-        dlg[0] = new AlertDialog.Builder(this).setTitle("Wake test: turn the TV off first").setView(box)
-                .setNegativeButton("Close", null).show();
-    }
-
-    private void runWakeTest(String name, int which) {
-        toast("Trying " + name + "…");
-        tv.log("Wake test: " + name);
-        Tv.Callback<Boolean> result = up -> {
-            tv.log("Wake test: " + name + ": " + (up ? "worked" : "no answer"));
-            new AlertDialog.Builder(this).setTitle(name)
-                    .setMessage(up ? "Worked: the TV answered." : "No answer. The Connection log has the details.")
-                    .setPositiveButton("OK", null).show();
-        };
-        if (which == 0) tv.wake(result);   // the full 60 s window, as the Power button
-        else if (which == 1) tv.standbyKey(result);   // 0.23-beta.17: only the key, for a TV that says "standby"
-        else if (which == 2) { hid.wake(tv::log); tv.waitForOn(15_000, result); }
-        else tv.ipControlPowerOn(ok -> tv.waitForOn(15_000, result));
     }
 
     private final Runnable wakeHint = () -> {
@@ -3407,7 +3569,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         {"remote", "Touchpad and its styles", "Pick a style with the icons at the top: Touchpad, Arrows, Mouse and Point. The other corner has Invert and Left-handed. The small pads on Playing and Apps have Touchpad, Arrows and Pointer; tap Pointer again for the gyro."},
         {"remote", "More buttons", "Tap here, or swipe up: Numbers (channels and digits), Media (colour keys and playback) and TV (Source, Guide, Info, Menu). Close is in the same place."},
         {"playing", "What's playing", "With Nuvio the card shows the title and a bar: drag it to jump (Sync with TV keeps it in step). Other apps get the skip slider: tap « » or drag the dot to skip further."},
-        {"apps", "Apps", "Continue where you left off, your recent and pinned apps, and every app on the TV. Hold a tile to change it."},
+        {"apps", "Apps", "Continue where you left off, your recent apps (hold one for its name), your pinned apps and every app on the TV. Hold a pinned tile to change it."},
         {"", "Remote mode", "The phone's volume buttons and back gesture work the TV, and the screen stays on while you use it."},
         {"", "Power and the sleep timer", "Tap to turn the TV on. Hold to turn it off; keep holding for the sleep timer."}
     };
@@ -3579,6 +3741,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (volumeLabel == null) return;
         boolean off = tv.state() == Tv.State.OFF;
         volumeLabel.setText(off ? "TV off" : "VOLUME");
+        if (volumeBar != null && volumeBar.enabled == off) { volumeBar.enabled = !off; volumeBar.invalidate(); }
         if (off && volumeBar != null) {
             volumeBar.level = -1;
             volumeBar.invalidate();
@@ -3686,15 +3849,16 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                     String now = found[0];
                     if (!now.isEmpty()) {
                         nowOnTv = tileIdFor(now);
-                        String name = nameFor(nowOnTv);
-                        if (name != null) { prefs.lastApp(nowOnTv + "|" + name); prefs.opened(nowOnTv + "|" + name); }
+                        // 0.23-beta.18: stored with a name that shows (a blank one made a blank Recent icon)
+                        String name = label(nowOnTv + "|" + (nameFor(nowOnTv) == null ? "" : nameFor(nowOnTv)));
+                        prefs.lastApp(nowOnTv + "|" + name);
+                        prefs.opened(nowOnTv + "|" + name);
                     } else {
                         // 1.18: no app in front: the input the TV is on, where IP Control is paired (getTVStates).
                         tv.tvStates(st -> {
                             String src = st == null ? "" : st.optString("inputSource");
                             if (src.toUpperCase(Locale.ROOT).matches("HDMI\\d")) { inputOrNuvio("input:" + src.substring(4)); return; }
                             else if (st != null && nowOnTv.startsWith("input:")) nowOnTv = "";
-                            if (st != null) tv.log("TV states: input " + src);
                             refreshTiles();
                         });
                     }
@@ -3727,7 +3891,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             return displayName(id + "|HDMI " + id.substring(6));
         }
         String n = nameFor(id);
-        return n != null ? n : id;
+        return label(id + "|" + (n == null ? "" : n));
     }
 
     private String nameFor(String id) {
@@ -4328,7 +4492,6 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private float pushX, pushY;   // recent movement, fading: which way the cursor was being pushed
     private long pushAt;
     private float runX, runY;   // movement one way without turning back
-    private int lastZone;
     private boolean edgeArmed;
 
     /**
@@ -4339,7 +4502,6 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private void moveCursor(int dx, int dy) {
         lastUse = SystemClockNow();
         hid.move(dx, dy);
-        countMove(dx, dy);
         curX = Math.max(0, Math.min(SCREEN_W - 1, curX + dx));
         curY = Math.max(0, Math.min(SCREEN_H - 1, curY + dy));
         // 1.14: a long run one way (nearly the whole screen without turning back) means the cursor is at
@@ -4358,10 +4520,6 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         pushX = pushX * k + dx;
         pushY = pushY * k + dy;
         int zone = edgeZone();
-        if (zone != lastZone) {   // for the Connection log: where the phone thinks the cursor is
-            lastZone = zone;
-            if (zone != 0) tv.log("edge band: " + new String[]{"", "top", "bottom", "left", "right"}[zone] + " (cursor about " + (int) curX + ", " + (int) curY + ")");
-        }
         if (edgeArmed) {
             if (zone != edgeDir) { edgeArmed = false; edgeDir = 0; stopEdgeScroll(); }
             return;   // still in the band: tremor doesn't stop it
@@ -4372,7 +4530,6 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (!pushed) return;
         edgeDir = zone;
         edgeArmed = true;
-        tv.log("edge scroll: armed " + new String[]{"", "up", "down", "left", "right"}[zone]);
         stopEdgeScroll();
         h.postDelayed(edgeStep, 700);
     }
@@ -4386,24 +4543,6 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             return left ? 3 : 4;
         }
         return top ? 1 : bottom ? 2 : left ? 3 : right ? 4 : 0;
-    }
-
-    // 0.23-beta.2: for testing the pointer's speed: what the phone sent, in the Connection log, every 2 s of moving.
-    private long moveLogAt;
-    private long lastMoveLogged;
-    private int moveCalls, moveCounts;
-
-    private void countMove(int dx, int dy) {
-        long now = SystemClockNow();
-        if (moveLogAt == 0 || now - lastMoveLogged > 600) { moveLogAt = now; moveCalls = 0; moveCounts = 0; }   // a new movement
-        lastMoveLogged = now;
-        moveCalls++;
-        moveCounts += Math.abs(dx) + Math.abs(dy);
-        if (now - moveLogAt >= 2000) {
-            tv.log("pointer: " + moveCalls + " moves, " + moveCounts + " counts sent in " + (now - moveLogAt) / 100 / 10f + " s ("
-                    + prefs.padMode() + ", " + ("point".equals(prefs.padMode()) ? Math.round(prefs.pointSpanDeg()) + "° span, " + prefs.pointSensitivity() + "%" : "speed " + prefs.mouseSpeed()) + ")");
-            moveLogAt = 0; moveCalls = 0; moveCounts = 0;
-        }
     }
 
     private boolean atEdge(int dir) { return edgeZone() == dir; }
@@ -4441,6 +4580,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     @Override public void playPause() {
         tick();
+        if (ytMode()) {   // 0.23-beta.18: YouTube's own play and pause, so the icon and the bar stay right
+            if (ytNow.playing()) Lounge.get(this).pause(); else Lounge.get(this).play();
+            return;
+        }
         if (!tv.connected()) { notSent(); return; }
         Actions.playPause(this);
         if (playIcon != null) playIcon.setImageDrawable(Icons.of(Actions.playing ? Icons.PAUSE : Icons.PLAY, ui.dark ? 0xFF111111 : Color.WHITE, true));
@@ -4461,9 +4604,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         h.removeCallbacks(letGo);
         tv.addListener(this);
         if (tv.host().isEmpty()) { showSetup(); return; }
-        if (!prefs.hintsSeen()) prefs.hintShown();
         if (tv.connected()) { tv.checkAlive(); checkNowOnTv(true); h.post(readVolume); }
         else tv.connect();
+        Lounge.get(this).start(ytListener);   // 0.23-beta.18: only when linked
         updateSub();
         h.post(subTick);
         updateRemoteMode();
@@ -4486,7 +4629,6 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         updateNowWatch();
         shown = false;
         lastShown = System.currentTimeMillis();
-        prefs.leftAt(System.currentTimeMillis());
     }
 
     @Override protected void onStop() {
@@ -4495,10 +4637,13 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         h.removeCallbacks(subTick);
         h.removeCallbacks(screenTimeout);
         h.removeCallbacks(autoPoll);
+        h.removeCallbacks(readVolume);   // 0.23-beta.18
+        h.removeCallbacks(readVolumeAgain);
         try { unregisterReceiver(bluetoothState); } catch (RuntimeException ignored) {}
         setPointing(false);
         stopEdgeScroll();
         if (sensors != null) sensors.unregisterListener(shake);
+        if (!prefs.remoteMode()) Lounge.get(this).stop();   // 0.23-beta.18
         autoApp = "";
         // 1.18: the remote's buttons in the notifications and on the lock screen while the TV is on.
         if (tv.connected()) Controls.show(this);
@@ -4508,7 +4653,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         h.postDelayed(letGo, LinkService.running ? prefs.keepConnectedMin() * 60_000L : 180_000);
     }
 
-    private final Runnable letGo = () -> { if (!isResumed) { hid.stop(); tv.disconnect(); LinkService.stop(this); } };
+    private final Runnable letGo = () -> { if (!isResumed) { hid.stop(); tv.disconnect(); Lounge.get(this).stop(); LinkService.stop(this); } };
 
     private int retries;
 

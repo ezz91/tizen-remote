@@ -1,5 +1,32 @@
 # Tizen Remote: changes
 
+## 0.23-beta.18 (2 December 2026)
+
+The 1.0 candidate. Untested on the TV.
+
+- Blank Recent icon and pinned tile: names and ids are now cleaned of invisible characters and spaces of every kind
+  (a no-break space made a name look blank), an app with no usable name shows the TV's name for it, a known name or
+  its id, Free My TV is named even though the TV's list leaves it out, and an app's name from one list is no longer
+  lost when another list has it blank. Stored entries are cleaned when read: no blank ids, each app once in Recent,
+  a pinned app pinned twice shows once.
+- Recent is a row of round icons, no names: a tap opens the app, holding shows its name. An app without an icon shows
+  its first letter in a circle (pinned tiles and the Continue card too), never a blank play icon.
+- Volume slider back: the bar was dead and empty until the TV's level had been read, and right after connecting or
+  waking the TV's media renderer often doesn't answer yet. The track always shows; tap or drag sets the volume even
+  before the level is known; the level is asked again after 2, 4, 8… s and on every tab change and return to the app;
+  "TV off" stays when it's off. The renderer's address is only kept once the TV described itself.
+- YouTube link (optional, Settings > YouTube link, or the card on Playing the first time YouTube is on the TV): YouTube's
+  own "Link with TV code", no account. Once linked, Playing shows the video's thumbnail, title and channel with
+  "Linked with YouTube", the bar in step with the TV (drag to jump, Sync with TV), and Pause through YouTube itself.
+  It shows whichever app runs YouTube (the official app, TizenTube, TizenBrew). Not now / Don't ask again; Unlink in
+  Settings. Tokens stay on the phone and never go in the log; any failure just means no YouTube card.
+- Removed for 1.0: Settings > Help > Wake test (with Standby key), Test Nuvio link, the Bluetooth wake setting and its
+  Bluetooth reports, the unused home-screen widget code, six unused icons, unused settings (point speed, hints, the
+  time the app was left). The power-on itself is unchanged (network wake, KEY_POWER from standby).
+- Quieter Connection log: no more every TV message, every key sent, pointer and edge-scroll measurements or the Nuvio
+  link's routine replies; errors and the main events stay.
+- Volume checks stop when the app goes to the background.
+
 ## 0.23-beta.17 (2 December 2026)
 
 - Power-on from standby. The beta.16 Wake test log showed the Q80C's network answering "standby" 4.4 s after it was

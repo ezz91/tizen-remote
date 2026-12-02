@@ -116,25 +116,6 @@ final class Ui {
         return v;
     }
 
-    /** A button: icon above a small label, on a rounded surface. */
-    LinearLayout button(String svg, String label, int bgColor, int fg) {
-        LinearLayout b = new LinearLayout(c);
-        b.setOrientation(LinearLayout.VERTICAL);
-        b.setGravity(Gravity.CENTER);
-        b.setBackground(pressable(bgColor, 20));
-        b.addView(icon(svg, fg, false, 24));
-        if (label != null) {
-            TextView t = text(label, 12, fg == accentText ? accentText : text2, false);
-            t.setPadding(0, dp(4), 0, 0);
-            t.setGravity(Gravity.CENTER);
-            b.addView(t, new LinearLayout.LayoutParams(-2, -2));
-        }
-        b.setClickable(true);
-        b.setFocusable(true);
-        b.setContentDescription(label);
-        return b;
-    }
-
     static LinearLayout.LayoutParams weight(float w, int heightPx) {
         return new LinearLayout.LayoutParams(0, heightPx, w);
     }
@@ -155,14 +136,5 @@ final class Ui {
         LinearLayout r = new LinearLayout(c);
         r.setOrientation(LinearLayout.VERTICAL);
         return r;
-    }
-
-    static void gap(LinearLayout parent, View v, int gapPx) {
-        if (parent.getChildCount() > 0) {
-            View spacer = new View(parent.getContext());
-            parent.addView(spacer, parent.getOrientation() == LinearLayout.HORIZONTAL
-                    ? new LinearLayout.LayoutParams(gapPx, 1) : new LinearLayout.LayoutParams(1, gapPx));
-        }
-        parent.addView(v);
     }
 }

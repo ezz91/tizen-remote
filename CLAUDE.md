@@ -18,10 +18,11 @@ What it does: `TIZEN-REMOTE.md`. What changed per version: `CHANGELOG.md`. Build
 - `MainActivity`: screens, tiles, pad modes (Touchpad | Arrows | Mouse | Point), Home logic.
 - `Tv`: the TV connection (Samsung's WebSocket remote, local channel `com.samsung.tv.mobilebff`, IP Control on
   HTTPS 1516 with `createAccessToken`, wake packets, `hasFmt` check, token handling). `Ws`: WebSocket.
+- `Lounge`: the optional YouTube link (YouTube's "Link with TV code" lounge API; tokens on the phone only, never logged).
 - `Actions`: lock-screen, notification and Quick Settings actions. `Views`, `Icons`, `Ui`: drawing. `Prefs`: settings.
 
 ## Testing
 
 - Never connect to the TV or phone from here. The owner installs the APK and sends screenshots of the in-app Connection
   log. Write log lines that say plainly what happened ("Wake: …", "TV input now: …", "refused …").
-- Current version 0.23-beta.17 (2 Dec 2026). Versions count from 0.x until a stable 1.0; betas are untested builds. Open tests are in the reference doc's Open items.
+- Current version 0.23-beta.18 (2 Dec 2026). Versions count from 0.x until a stable 1.0; betas are untested builds. Open tests are in the reference doc's Open items.

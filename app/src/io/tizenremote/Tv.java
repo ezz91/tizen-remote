@@ -297,7 +297,9 @@ final class Tv {
         try { m = new JSONObject(text); } catch (Exception e) { return; }
         String event = m.optString("event");
         JSONObject data = m.optJSONObject("data");
-        log("TV: " + (text.length() > 200 ? text.substring(0, 200) : text));
+        // 0.23-beta.18: only what isn't routine (errors, refusals), not every message
+        if (event.contains("error") || event.contains("unauthorized") || event.contains("timeOut"))
+            log("TV: " + (text.length() > 200 ? text.substring(0, 200) : text));
         switch (event) {
             case "ms.channel.connect": {
                 refusedOnce = false;
@@ -538,7 +540,6 @@ final class Tv {
         try {
             JSONObject p = new JSONObject().put("event", event).put("to", "host");
             if (data != null) p.put("data", data);
-            log("sent " + event);
             send(new JSONObject().put("method", "ms.channel.emit").put("params", p));
         } catch (Exception ignored) {}
     }
@@ -628,14 +629,13 @@ final class Tv {
             }
             List<App> merged = merge(apps, found);
             apps = merged;
-            log("apps the TV confirmed: " + found.size());
             main.post(() -> { for (Listener l : listeners) l.onApps(merged); });
         });
     }
 
     /** {id the server knows, name, Tizen id if different}. */
     static final String[][] KNOWN_APPS = {
-        {"NuvioTV001.NuvioTV", "Nuvio TV"}, {"NuvioTV002.Nuvio", "Nuvio Legacy"}, {"xvvl3S1TT1.TizenTubeStandalone", "TizenTube"},
+        {"NuvioTV001.NuvioTV", "Nuvio TV"}, {"NuvioTV002.Nuvio", "Nuvio Legacy"}, {"xvvl3S1TT1.TizenTubeStandalone", "TizenTube"}, {"xvvl3S1TT1.TizenBrewStandalone", "TizenBrew"},
         {"3201907018807", "Netflix", "org.tizen.netflix-app"}, {"3201910019365", "Prime Video", "org.tizen.primevideo"},
         {"111299001912", "YouTube", "9Ur5IzDKqV.TizenYouTube"}, {"DiON6xZMEA.disneyplus", "Disney+"}, {"Ggl33q588H.MBC", "Shahid"},
         {"J5PGJgxrjt.WatchIT", "WATCH IT"}, {"klciSQIYEM.plex", "Plex"}, {"IkWsFHtOY9.Stremio", "Stremio"},
@@ -731,7 +731,7 @@ final class Tv {
         String path = "/api/v2/channels/com.samsung.tv.mobilebff?name=" + enc(Ws.b64(NAME.getBytes(StandardCharsets.UTF_8)));
         Ws w = null;
         for (int port2 : new int[]{8002, 8001}) {
-            try { w = Ws.open(h, port2, path, port2 == 8002, 2500, l); log("input channel open on " + port2); break; }
+            try { w = Ws.open(h, port2, path, port2 == 8002, 2500, l); break; }
             catch (IOException e) { log("input channel on " + port2 + ": " + e.getMessage()); }
         }
         // A TV that answered before is only busy (waking, or opening an app): asked again next time.
@@ -749,17 +749,9 @@ final class Tv {
         }
     }
 
-    // MARK: - 0.23-beta.4: the Nuvio link test (Samsung's app-to-app channel, the one Multiscreen apps use)
+    // MARK: - 0.23-beta.4: the Nuvio link (Samsung's app-to-app channel, the one Multiscreen apps use)
 
     static final String NUVIO_CHANNEL = "io.tizenremote.nuvio";
-
-    /**
-     * Joins the channel our Nuvio build opens on the TV (ws://127.0.0.1:8001 from inside it), sends {"t":"ping"} and
-     * waits 5 s for {"t":"pong",…}. done(null, the pong) or done(the reason it failed, null); every step is logged.
-     */
-    void nuvioLinkTest(java.util.function.BiConsumer<String, JSONObject> done) {
-        try { nuvioAsk(new JSONObject().put("t", "ping"), "pong", 5000, done); } catch (Exception e) { done.accept("Link test failed: " + e, null); }
-    }
 
     /**
      * 0.23-beta.6: one request to our Nuvio build over the channel ({"t":"cw"}, {"t":"play",…}, {"t":"ping"}) and its
@@ -774,7 +766,6 @@ final class Tv {
             java.util.concurrent.LinkedBlockingQueue<JSONObject> in = new java.util.concurrent.LinkedBlockingQueue<>();
             Ws.Listener l = new Ws.Listener() {
                 public void onText(String text) {
-                    log("Nuvio link: got " + (text.length() > 300 ? text.substring(0, 300) + "…" : text));
                     try { in.offer(new JSONObject(text)); } catch (Exception ignored) {}
                 }
                 public void onClosed(String why2) { in.offer(new JSONObject()); }
@@ -783,7 +774,7 @@ final class Tv {
             Ws w = null;
             String fail = "";
             for (int port2 : new int[]{8001, 8002}) {
-                try { w = Ws.open(h, port2, path, port2 == 8002, 4000, l); log("Nuvio link: channel open on " + port2); break; }
+                try { w = Ws.open(h, port2, path, port2 == 8002, 4000, l); break; }
                 catch (IOException e) { fail += " " + port2 + ": " + e.getMessage(); log("Nuvio link: can't connect on " + port2 + ": " + e.getMessage()); }
             }
             if (w == null) {
@@ -823,7 +814,6 @@ final class Tv {
                         if (sent && (greeted || m == null)) {
                             JSONObject msg = new JSONObject().put("method", "ms.channel.emit").put("params",
                                     new JSONObject().put("event", "nuvio").put("data", request.toString()).put("to", "broadcast"));
-                            log("Nuvio link: " + what + " sent");
                             if (!w.send(msg.toString())) { why = "The channel closed before the " + what + " went out"; break; }
                             end = System.currentTimeMillis() + waitMs;
                             greeted = true;
@@ -835,8 +825,7 @@ final class Tv {
                     w.close();
                 }
             }
-            String said = pong == null ? "" : pong.toString();
-            log("Nuvio link: " + what + " " + (pong != null ? "answered: " + (said.length() > 200 ? said.substring(0, 200) + "…" : said) : why));
+            if (pong == null) log("Nuvio link: " + what + ": " + why);   // 0.23-beta.18: failures only
             String r = why;
             JSONObject p = pong;
             main.post(() -> done.accept(r, p));
@@ -1158,7 +1147,6 @@ final class Tv {
                         out.add(new App(id, title.isEmpty() ? id : title, 2, file));
                     }
                     e.apply();
-                    log("home tiles: " + out.size() + " apps");
                     return out;
                 });
                 if (found == null || !slot.equals(slot())) return;
@@ -1190,10 +1178,12 @@ final class Tv {
             if (at < 0) { out.add(b); continue; }
             App a = out.get(at);
             String icon = a.iconPath.isEmpty() ? b.iconPath : a.iconPath;
-            if (a.id.equals(b.id)) { out.set(at, new App(a.id, a.name, a.type, icon)); continue; }
+            // 0.23-beta.18: a blank or id-only name takes the other list's real one.
+            String name = a.name.trim().isEmpty() || a.name.equals(a.id) ? b.name : a.name;
+            if (a.id.equals(b.id)) { out.set(at, new App(a.id, name, a.type, icon)); continue; }
             String tile = tileIds.get(a.id);
             if (tile != null) tileIds.put(b.id, tile);
-            out.set(at, new App(b.id, a.name, b.type, icon));
+            out.set(at, new App(b.id, name, b.type, icon));
         }
         return out;
     }
@@ -1371,30 +1361,6 @@ final class Tv {
         });
     }
 
-    /** Only the network wake (the burst), for the Wake test. */
-    void networkWakeOnly(Callback<Boolean> done) {
-        String h = host();
-        List<String> macs = macs();
-        side.execute(() -> {
-            android.net.wifi.WifiManager.MulticastLock lock = null;
-            try {
-                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-                if (wm != null) { lock = wm.createMulticastLock("tizenremote-wake"); lock.setReferenceCounted(false); lock.acquire(); }
-            } catch (RuntimeException ignored) {}
-            List<String> targets = wakeTargets(h);
-            android.net.Network wifi = wifiNetwork();
-            log("Wake test (network): MAC " + String.join(", ", macs) + ", " + (wifi != null ? "over Wi-Fi" : "Wi-Fi network not found"));
-            int ok = 0;
-            for (int round = 0; round < 14; round++) {
-                for (String m : macs) ok += sendMagic(m, targets, wifi, round == 0 ? this::log : null)[0];
-                try { Thread.sleep(300); } catch (InterruptedException e) { break; }
-            }
-            try { if (lock != null) lock.release(); } catch (RuntimeException ignored) {}
-            boolean res = ok > 0;
-            main.post(() -> done.done(res));
-        });
-    }
-
     /** 0.23-beta.12: the TV's power from its own server ("on", "standby"), or null when it doesn't answer. */
     void powerState(Callback<String> cb) {
         String h = host();
@@ -1456,41 +1422,6 @@ final class Tv {
         }
     }
 
-    /**
-     * 0.23-beta.17: the Wake test's "Standby key": only KEY_POWER over the remote channel, for a TV in standby. Asks
-     * the TV, sends the key once, then waits up to 20 s for "on", sending it again at most every 5 s.
-     */
-    void standbyKey(Callback<Boolean> done) {
-        String h = host();
-        side.execute(() -> {
-            long start = System.currentTimeMillis();
-            JSONObject info = h.isEmpty() ? null : info(h, 1500);
-            boolean up = false;
-            if (info == null) log("Standby key: the TV doesn't answer at all (deep sleep or no network), nothing sent");
-            else if ("on".equals(powerOf(info))) { log("Standby key: the TV is already on, nothing sent"); up = true; }
-            else {
-                long lastKey = 0;
-                int keys = 0;
-                while (!up && System.currentTimeMillis() - start < 20_000) {
-                    long round = System.currentTimeMillis();
-                    String ps = info == null ? null : powerOf(info);
-                    if ("on".equals(ps)) { up = true; break; }
-                    if ("standby".equals(ps) && round - lastKey >= 5000) {
-                        boolean ok = powerKeyFromStandby(h);
-                        lastKey = System.currentTimeMillis();
-                        keys++;
-                        log("Standby key: standby → " + (ok ? "sent KEY_POWER" : "KEY_POWER not sent") + (keys > 1 ? " (" + keys + ")" : ""));
-                    }
-                    try { Thread.sleep(Math.max(0, 800 - (System.currentTimeMillis() - round))); } catch (InterruptedException e) { break; }
-                    info = info(h, 900);
-                }
-                log("Standby key: " + (up ? "on after " + (System.currentTimeMillis() - start) / 100 / 10f + " s" : "still not on after 20 s"));
-            }
-            boolean res = up;
-            main.post(() -> done.done(res));
-        });
-    }
-
     /** 0.23-beta.16: a wake under way, and a tap's request to stop it. */
     volatile boolean waking, wakeCancelled;
 
@@ -1540,14 +1471,13 @@ final class Tv {
                 rounds++;
                 try { Thread.sleep(300); } catch (InterruptedException e) { break; }
             }
-            log("Wake: " + rounds + " rounds in 4 s, " + sentN + " packets sent, " + failedN + " failed");
+            if (failedN > 0 || sentN == 0) log("Wake: " + sentN + " packets sent, " + failedN + " failed");
             // 0.23-beta.16: as Samsung's own Smart View SDK wakes a TV: a 60 s window, packets every second, and every 2 s
             // a knock on the TV's server (8001) and its remote channel (8002, with our token): a TV whose Wi-Fi only
             // listens now and then is caught, and a connection to a TV in standby is itself what turns it on.
             // 1.21: after a long sleep the TV's Wi-Fi only listens now and then: a packet every second for up to
             // 30 seconds (was every 3 s for 20 s), and if the old address stays silent, the TV is looked for again
             // by its Wi-Fi address (the router may have given it a new one while it was off).
-            log("Wake: magic packets to " + mac + " (" + prefs.getString("netType", "network type unknown") + ")");
             boolean sent = false;
             boolean up = false;
             boolean looked = false;
@@ -1836,9 +1766,10 @@ final class Tv {
                     String path = desc.substring(c + 12, e).trim();
                     url = "http://" + host + ":9197" + (path.startsWith("/") ? path : "/" + path);
                 }
+                // 0.23-beta.18: kept only once the TV described itself; a TV still starting up is asked again next time.
+                volumeUrl = url;
+                volumeHost = host;
             }
-            volumeUrl = url;
-            volumeHost = host;
         }
         String envelope = "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
                 "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:" + action +
