@@ -1,5 +1,19 @@
 # Tizen Remote: changes
 
+## 0.23-beta.17 (2 December 2026)
+
+- Power-on from standby. The beta.16 Wake test log showed the Q80C's network answering "standby" 4.4 s after it was
+  turned off, then ignoring a minute of wake packets. Now, whenever the TV says "standby", the remote opens its remote
+  channel (8002, with our token) and sends KEY_POWER once, as samsungtvws and Home Assistant do, then asks until the
+  TV says "on", sending the key again at most every 5 s. Wake packets and knocks go only while the TV doesn't answer
+  at all. Only "on" counts as success (or no PowerState, on TVs that don't report one), and KEY_POWER is never sent
+  to a TV that says "on". Logged as "standby → sent KEY_POWER" and "on after X s".
+- A TV in standby no longer counts as connected: the input check every 9 s asks the TV's server first, and a
+  "standby" answer drops the connection, so a Power tap wakes it rather than sending a turn-off.
+- IP Control's getTVStates: after 3 failures in a row it's asked only every 60 s until it answers again, and the
+  failure is logged once instead of every 9 s. It's also not asked while the TV is in standby.
+- Wake test: new "Standby key" that only sends KEY_POWER to a TV in standby (and waits up to 20 s for "on").
+
 ## 0.23-beta.16 (2 December 2026)
 
 - Power-on, as Samsung's own Smart View SDK does it: a 60 s window. Packets every 300 ms for 4 s, then every second;

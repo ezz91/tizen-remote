@@ -2987,7 +2987,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
      * to 15 s for the TV to answer and says "worked" or "no answer"; the details go to the Connection log.
      */
     private void wakeTest() {
-        String[] ways = {"Network wake (Wi-Fi, up to 60 s)", "Bluetooth wake (as the TV's mouse)", "IP Control power-on"};
+        String[] ways = {"Network wake (Wi-Fi, up to 60 s)", "Standby key (KEY_POWER to a TV in standby)",
+                "Bluetooth wake (as the TV's mouse)", "IP Control power-on"};
         LinearLayout box = ui.column();
         box.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), 0);
         TextView tip = ui.text("Tip: try again within 30 seconds of turning the TV off; if that works but later doesn't, "
@@ -3017,7 +3018,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                     .setPositiveButton("OK", null).show();
         };
         if (which == 0) tv.wake(result);   // the full 60 s window, as the Power button
-        else if (which == 1) { hid.wake(tv::log); tv.waitForOn(15_000, result); }
+        else if (which == 1) tv.standbyKey(result);   // 0.23-beta.17: only the key, for a TV that says "standby"
+        else if (which == 2) { hid.wake(tv::log); tv.waitForOn(15_000, result); }
         else tv.ipControlPowerOn(ok -> tv.waitForOn(15_000, result));
     }
 
@@ -3915,7 +3917,16 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
      * changes, the remote looks again at what's on the TV, so "On the TV now" follows the TV's own remote too.
      */
     private void pollInput() {
-        if (!tv.connected() || !tv.hasIpControl()) return;
+        if (!tv.connected()) return;
+        // 0.23-beta.17: the TV's own server first: in standby the socket can stay open, so the remote stops counting
+        // it as on (a Power tap then wakes it), and IP Control isn't asked while it sleeps.
+        tv.powerState(ps -> {
+            if (ps == null || "standby".equalsIgnoreCase(ps) || !tv.hasIpControl()) return;
+            pollStates();
+        });
+    }
+
+    private void pollStates() {
         tv.tvStates(st -> {
             if (st == null || !isResumed) return;
             String src = st.optString("inputSource");

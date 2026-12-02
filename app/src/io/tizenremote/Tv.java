@@ -939,14 +939,18 @@ final class Tv {
 
     /** One JSON-RPC call to the TV's IP Control; the parsed answer, or null when it didn't answer. */
     private JSONObject rpc(String h, String method, JSONObject params, int timeoutMs) {
+        return rpc(h, method, params, timeoutMs, false);
+    }
+
+    private JSONObject rpc(String h, String method, JSONObject params, int timeoutMs, boolean quiet) {
         // 1.19: one call at a time: the TV resets overlapping connections on port 1516 (as the Home Assistant
         // SamsungTV Smart fork found).
-        synchronized (RPC_LOCK) { return rpcNow(h, method, params, timeoutMs); }
+        synchronized (RPC_LOCK) { return rpcNow(h, method, params, timeoutMs, quiet); }
     }
 
     private static final Object RPC_LOCK = new Object();
 
-    private JSONObject rpcNow(String h, String method, JSONObject params, int timeoutMs) {
+    private JSONObject rpcNow(String h, String method, JSONObject params, int timeoutMs, boolean quiet) {
         javax.net.ssl.HttpsURLConnection c = null;
         try {
             JSONObject p = params == null ? null : params;
@@ -975,7 +979,7 @@ final class Tv {
             String t = b.toString("UTF-8").trim();
             return t.isEmpty() ? new JSONObject() : new JSONObject(t);
         } catch (Exception e) {
-            log("IP Control: " + method + ": " + e.getClass().getSimpleName() + (e.getMessage() == null ? "" : " " + e.getMessage()));
+            if (!quiet) log("IP Control: " + method + ": " + e.getClass().getSimpleName() + (e.getMessage() == null ? "" : " " + e.getMessage()));
             return null;
         } finally {
             if (c != null) c.disconnect();
@@ -1032,12 +1036,25 @@ final class Tv {
      * 1.18: what the TV says it's showing (getTVStates): inputSource ("HDMI3", "TV"), volume, mute, pictureMode
      * ("FilmmakerMode"), soundMode. done(null) when not paired or no answer.
      */
+    private volatile int statesFails;
+    private volatile long statesNextTry;
+
     void tvStates(Callback<JSONObject> done) {
         if (!hasIpControl()) { done.done(null); return; }
+        // 0.23-beta.17: after 3 failures in a row, asked only every 60 s (and logged once) until it answers again.
+        if (statesFails >= 3 && System.currentTimeMillis() < statesNextTry) { done.done(null); return; }
         String h = host();
         background.execute(() -> {
-            JSONObject r = rpc(h, "getTVStates", new JSONObject(), 2500);
+            boolean quiet = statesFails >= 3;
+            JSONObject r = rpc(h, "getTVStates", new JSONObject(), 2500, quiet);
             JSONObject res = r == null ? null : r.optJSONObject("result");
+            if (res != null) {
+                if (statesFails >= 3) log("IP Control: getTVStates answers again");
+                statesFails = 0;
+            } else if (++statesFails >= 3) {
+                statesNextTry = System.currentTimeMillis() + 60_000;
+                if (statesFails == 3) log("IP Control: getTVStates failed 3 times in a row; asking every 60 s until it answers (not logged again)");
+            }
             if (res != null) { SharedPreferences.Editor e = prefs.edit(); rememberMacs(res, e); e.apply(); }   // 0.23-beta.12
             main.post(() -> done.done(res));
         });
@@ -1385,7 +1402,92 @@ final class Tv {
             JSONObject info = h.isEmpty() ? null : info(h, 1500);
             JSONObject d = info == null ? null : info.optJSONObject("device");
             String st = info == null ? null : d == null ? "on" : d.optString("PowerState", "on");
-            main.post(() -> cb.done(st));
+            main.post(() -> {
+                if ("standby".equalsIgnoreCase(st)) noteStandby();
+                cb.done(st);
+            });
+        });
+    }
+
+    /**
+     * 0.23-beta.17: the TV said "standby": the remote no longer counts as connected, so a Power tap wakes it instead
+     * of sending KEY_POWER as a turn-off. The TV's network stays up in standby, so a socket can stay open. Main thread.
+     */
+    void noteStandby() {
+        if (state == State.OFF) return;
+        log("The TV says standby: the remote counts it as off");
+        disconnect();
+        setState(State.OFF, "The TV is in standby.");
+    }
+
+    /** "on", "standby" or another value from the TV's own server; a missing PowerState (older TVs) counts as "on". */
+    private static String powerOf(JSONObject info) {
+        JSONObject d = info.optJSONObject("device");
+        String ps = d == null ? "" : d.optString("PowerState", "");
+        return ps.isEmpty() ? "on" : ps.toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /**
+     * 0.23-beta.17: a TV in standby whose network still answers ignores wake packets, but turns on for KEY_POWER sent
+     * over its remote channel (8002, with our token), as samsungtvws and Home Assistant do. Only ever called after
+     * the TV said "standby" (KEY_POWER to a TV that's on would turn it off). Blocking: off the main thread.
+     */
+    private boolean powerKeyFromStandby(String h) {
+        String token = prefs.getString("token", "");
+        if (token.isEmpty()) { log("Wake: no remote token saved yet, so KEY_POWER can't be sent (allow the remote on the TV once)"); return false; }
+        String path = "/api/v2/channels/samsung.remote.control?name=" + enc(Ws.b64(NAME.getBytes(StandardCharsets.UTF_8)))
+                + "&token=" + enc(token);
+        CountDownLatch ready = new CountDownLatch(1);
+        Ws w = null;
+        try {
+            w = Ws.open(h, 8002, path, true, 3000, new Ws.Listener() {
+                public void onText(String text) { if (text.contains("ms.channel.connect")) ready.countDown(); }
+                public void onClosed(String why) { ready.countDown(); }
+            });
+            if (!ready.await(3, TimeUnit.SECONDS) || !w.isOpen()) { log("Wake: the remote channel didn't open in standby"); return false; }
+            w.send(remote("SendRemoteKey", "Cmd", "Click", "DataOfCmd", "KEY_POWER", "Option", "false").toString());
+            Thread.sleep(300);
+            return true;
+        } catch (Exception e) {
+            log("Wake: KEY_POWER in standby failed (" + e.getClass().getSimpleName() + (e.getMessage() == null ? "" : " " + e.getMessage()) + ")");
+            return false;
+        } finally {
+            if (w != null) w.close();
+        }
+    }
+
+    /**
+     * 0.23-beta.17: the Wake test's "Standby key": only KEY_POWER over the remote channel, for a TV in standby. Asks
+     * the TV, sends the key once, then waits up to 20 s for "on", sending it again at most every 5 s.
+     */
+    void standbyKey(Callback<Boolean> done) {
+        String h = host();
+        side.execute(() -> {
+            long start = System.currentTimeMillis();
+            JSONObject info = h.isEmpty() ? null : info(h, 1500);
+            boolean up = false;
+            if (info == null) log("Standby key: the TV doesn't answer at all (deep sleep or no network), nothing sent");
+            else if ("on".equals(powerOf(info))) { log("Standby key: the TV is already on, nothing sent"); up = true; }
+            else {
+                long lastKey = 0;
+                int keys = 0;
+                while (!up && System.currentTimeMillis() - start < 20_000) {
+                    long round = System.currentTimeMillis();
+                    String ps = info == null ? null : powerOf(info);
+                    if ("on".equals(ps)) { up = true; break; }
+                    if ("standby".equals(ps) && round - lastKey >= 5000) {
+                        boolean ok = powerKeyFromStandby(h);
+                        lastKey = System.currentTimeMillis();
+                        keys++;
+                        log("Standby key: standby → " + (ok ? "sent KEY_POWER" : "KEY_POWER not sent") + (keys > 1 ? " (" + keys + ")" : ""));
+                    }
+                    try { Thread.sleep(Math.max(0, 800 - (System.currentTimeMillis() - round))); } catch (InterruptedException e) { break; }
+                    info = info(h, 900);
+                }
+                log("Standby key: " + (up ? "on after " + (System.currentTimeMillis() - start) / 100 / 10f + " s" : "still not on after 20 s"));
+            }
+            boolean res = up;
+            main.post(() -> done.done(res));
         });
     }
 
@@ -1454,16 +1556,22 @@ final class Tv {
             long start = burst;
             boolean answered = false;
             int knock = 0;
+            // 0.23-beta.17: packets and knocks only while the TV doesn't answer at all; once it answers "standby",
+            // KEY_POWER over its remote channel (the beta.16 log: the Q80C answered "standby" in 4.4 s and ignored a
+            // minute of packets). Again at most every 5 s while it still says standby; never once it says "on".
+            long lastKey = 0;
+            int keys = 0;
             while (!up && !wakeCancelled && System.currentTimeMillis() - start < 60_000) {
                 long round = System.currentTimeMillis();
-                for (String m : allMacs) sent |= sendMagic(m, wakeTargets(at), wifiNetwork(), null)[0] > 0;
-                if (knock++ % 2 == 0) knockRemote(at);
                 JSONObject info = info(at, 900);
+                if (info == null) {
+                    for (String m : allMacs) sent |= sendMagic(m, wakeTargets(at), wifiNetwork(), null)[0] > 0;
+                    if (knock++ % 2 == 0) knockRemote(at);
+                }
                 if (info != null && !answered) {
                     answered = true;
-                    JSONObject dd = info.optJSONObject("device");
                     log("Wake: the TV first answered after " + (System.currentTimeMillis() - start) / 100 / 10f + " s ("
-                            + (dd == null ? "on" : dd.optString("PowerState", "on")) + ")");
+                            + powerOf(info) + ")");
                 }
                 if (info == null && !looked && round - start >= 15_000) {
                     looked = true;
@@ -1476,15 +1584,24 @@ final class Tv {
                     }
                 }
                 if (info != null) {
-                    JSONObject d = info.optJSONObject("device");
-                    up = d == null || !"standby".equalsIgnoreCase(d.optString("PowerState"));
+                    String ps = powerOf(info);
+                    if ("on".equals(ps)) up = true;
+                    else if ("standby".equals(ps) && !wakeCancelled && System.currentTimeMillis() - lastKey >= 5000) {
+                        boolean ok = powerKeyFromStandby(at);
+                        lastKey = System.currentTimeMillis();
+                        keys++;
+                        if (ok) sent = true;
+                        log("Wake: standby → " + (ok ? "sent KEY_POWER" : "KEY_POWER not sent") + (keys > 1 ? " (" + keys + ")" : ""));
+                    }
                 }
                 long rest = 1000 - (System.currentTimeMillis() - round);
                 if (!up && rest > 0) try { Thread.sleep(rest); } catch (InterruptedException e) { break; }
             }
             try { if (lock != null) lock.release(); } catch (RuntimeException ignored) {}
-            log("Wake: " + (up ? "the TV is on after " + (System.currentTimeMillis() - start) / 100 / 10f + " s"
-                    : wakeCancelled ? "stopped" : sent ? "no answer in 60 s" : "couldn't send"));
+            String secs = (System.currentTimeMillis() - start) / 100 / 10f + " s";
+            log("Wake: " + (up ? "on after " + secs + (keys > 0 ? " (KEY_POWER from standby)" : "")
+                    : wakeCancelled ? "stopped" : answered ? "the TV answered but didn't turn on in 60 s"
+                    : sent ? "no answer in 60 s" : "couldn't send"));
             waking = false;
             boolean ok = up;
             main.post(() -> done.done(ok));
