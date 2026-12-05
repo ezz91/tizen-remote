@@ -1,5 +1,34 @@
 # Tizen Remote: changes
 
+## 1.0 (5 December 2026)
+
+The first stable release, after the 0.23 betas and their test rounds on a 2023 Samsung (Tizen 7). Since 0.23-beta.20:
+
+- Faster power-on. The TV's own server is asked from the first moment, every 0.4 s, while the wake packets go
+  (before, it was asked only after 4 s of packets, then once a second). KEY_POWER goes on the first "standby" answer,
+  and never to a TV that says "on".
+- Free My TV after turning on comes up sooner, and never over your choice. As soon as the TV has been sent Power, the
+  remote asks for it every 0.5 s until it's in front, instead of once, 2.5 s after reconnecting. It's left alone, and
+  nothing is opened, if:
+  - anything is pressed in the remote;
+  - another app the remote knows is in front, including one opened with the TV's own remote (the apps on the home bar,
+    the players, YouTube, recent and pinned apps);
+  - the TV's input changes;
+  - 20 s pass after the TV is on.
+  If the TV opened it itself (Autorun Last App), nothing is sent. Fixed: a power-on that didn't finish connecting could
+  open Free My TV much later, the next time the remote reconnected.
+- Settings > TV > After turning on: Free My TV (the default), the last app used, or Samsung's home.
+- The power-on steps show under the TV's name: "Waking the TV…", "Turning on…", "Opening Free My TV…". A thin line under
+  them and across the top of the screen shows the progress, and an arc turns round the Power button. If it fails, the
+  line reads "Couldn't wake the TV · Try again" (tap to try again). Tap while waking to stop.
+- Hold Back (the bottom bar's) for 0.8 s to close the app, as holding Back on Samsung's remote does: Back is held on the
+  TV, with a short buzz. A tap is still one Back.
+- Playing: the separate "Linked with YouTube" box above the card is gone (the touchpad gets the room back). The link's
+  state is in the card's footer instead: "● YouTube link" while a video plays, "● Linked", "● Connecting…", or
+  "● Not linked · Link" (tap to link). An app's name shows once, as the title. With the link and nothing playing, the
+  card says "Play something on the TV to see it here".
+- The tour mentions the YouTube link, the power-on steps and holding Back.
+
 ## 0.23-beta.20 (2 December 2026)
 
 The test build for 1.0. The YouTube link works on the TV since beta.19.

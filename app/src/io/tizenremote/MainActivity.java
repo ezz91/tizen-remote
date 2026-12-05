@@ -147,6 +147,9 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         LinearLayout main = ui.column();
         main.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(12));
         root.addView(main, new FrameLayout.LayoutParams(-1, -1));
+        topLine = new ProgressLine();   // 1.0: power-on progress across the very top
+        topLine.setVisibility(View.GONE);
+        root.addView(topLine, new FrameLayout.LayoutParams(-1, ui.dp(3), Gravity.TOP));
 
         main.addView(header());
         // 1.12: PC, PS5 and Nuvio above the tabs, so the tabs sit between them and the pad: a tap meant for the
@@ -209,10 +212,14 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         tvSub.setPadding(0, ui.dp(4), 0, 0);
         names.addView(tvName);
         names.addView(tvSub);
+        subLine = new ProgressLine();   // 1.0: the same progress, under the steps' text
+        subLine.setVisibility(View.GONE);
+        names.addView(subLine, ui.margins(new LinearLayout.LayoutParams(ui.dp(170), ui.dp(3)), 0, 6, 0, 0));
         names.setClickable(true);
         names.setContentDescription("TVs: switch or add one");
         names.setOnClickListener(v -> {
-            if (tv.waking) { tv.cancelWake(); tvSub.setText(""); toast("Stopped"); return; }   // 0.23-beta.16
+            if (tv.waking) { tv.cancelWake(); cancelOpenPlan("stopped"); wakeProgress(null, -1); toast("Stopped"); return; }   // 0.23-beta.16
+            if (wakeFailed) { wakeFailed = false; wakeUp(); return; }   // 1.0: "Couldn't wake the TV · Try again"
             showTvs();
         });
         r.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
@@ -435,7 +442,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private View bottomBar() {
         LinearLayout bottom = ui.row();
         LinearLayout back = barButton(Icons.BACK, "Back");
-        back.setOnClickListener(v -> { send("KEY_RETURN"); tick(); });
+        holdBack(back);
         LinearLayout kb = barButton(Icons.KEYBOARD, "Keyboard");
         kb.setOnClickListener(v -> showKeyboard("", false));
         boolean left = prefs.leftHanded();
@@ -446,6 +453,43 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     }
 
     /** 0.23-beta.6: a bottom-bar button, 48 tall: the icon beside its word. */
+    /**
+     * 1.0: Back as on Samsung's remote: a tap is one Back; held for 0.8 s, Back is held on the TV too (pressed, then let
+     * go 1.2 s later), which closes the app completely. A short buzz says it took.
+     */
+    private void holdBack(View b) {
+        boolean[] held = {false};
+        Runnable hold = () -> {
+            if (!tv.connected()) { notSent(); return; }
+            held[0] = true;
+            Views.strongTick(root, prefs.vibration());
+            tv.press("KEY_RETURN");
+            h.postDelayed(() -> tv.release("KEY_RETURN"), 1200);
+            toastOnce("Closing the app");
+        };
+        b.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    held[0] = false;
+                    v.setPressed(true);
+                    h.postDelayed(hold, 800);
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    v.setPressed(false);
+                    h.removeCallbacks(hold);
+                    if (!held[0]) { tick(); send("KEY_RETURN"); }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    v.setPressed(false);
+                    h.removeCallbacks(hold);
+                    return true;
+            }
+            return true;
+        });
+        b.setContentDescription("Back. Hold to close the app");
+        b.setLongClickable(false);
+    }
+
     private LinearLayout barButton(String svg, String label) {
         LinearLayout b = ui.row();
         b.setGravity(Gravity.CENTER);
@@ -1347,9 +1391,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         nowSync.setOnCheckedChangeListener(null);
         nowSync.setChecked(sync);
         nowSync.setOnCheckedChangeListener((v, on) -> { prefs.set(syncKey, on); tick(); updateNowCard(); });
-        nowChip.setVisibility(yt ? View.VISIBLE : View.GONE);
-        // 0.23-beta.20: the footer names the source; "YouTube link" is its tag.
-        nowSource.setText(yt ? "" : nuvio ? "Nuvio" : nowOnTv.isEmpty() ? "" : nowOnTvName());
+        nowChip.setVisibility(View.GONE);
+        footStatus(yt, nuvio);
         posterShape(yt);
         if (yt) {
             // 0.23-beta.18: YouTube over the link: its thumbnail, title and channel, the bar in step with the TV.
@@ -1388,7 +1431,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         String name = id.isEmpty() ? "" : nowOnTvName();
         nowTitle.setText(name.isEmpty() ? "Nothing known on the TV" : name);
         nowSub.setVisibility(View.VISIBLE);
-        nowSub.setText(NUVIO.equals(id) ? "Nothing playing in Nuvio right now" : id.startsWith("input:") ? "An input: no player to follow" : "This app doesn't share what's playing");
+        if (isYouTube(id) && Lounge.get(this).linked()) { nowSub.setText("Play something on the TV to see it here"); }
+        else nowSub.setText(NUVIO.equals(id) ? "Nothing playing in Nuvio right now" : id.startsWith("input:") ? "An input: no player to follow" : "This app doesn't share what's playing");
         nowPoster.setImageDrawable(Icons.of(id.startsWith("input:") ? Icons.MONITOR : Icons.APP, ui.text3, false));
         nowPoster.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         if (!id.isEmpty() && !id.startsWith("input:")) loadIcon(id, bmp -> { nowPoster.setScaleType(ImageView.ScaleType.FIT_CENTER); nowPoster.setImageDrawable(new BitmapDrawable(getResources(), bmp)); });
@@ -1437,6 +1481,42 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         return nowData == null && y != null && y.state != 0;   // 0.23-beta.19: any state but "ended"
     }
 
+    /**
+     * 1.0: the footer's left side: the YouTube link's state where YouTube is concerned ("● YouTube link" while it plays,
+     * "● Linked", "● Connecting…", "● Not linked · Link"), "Nuvio" for Nuvio, nothing for other apps (their name is
+     * already the title).
+     */
+    private void footStatus(boolean yt, boolean nuvio) {
+        if (nowSource == null) return;
+        nowSource.setOnClickListener(null);
+        nowSource.setClickable(false);
+        Lounge l = Lounge.get(this);
+        String text;
+        int dot;
+        if (yt) { text = "YouTube link"; dot = 0xFF3CCF6E; }
+        else if (nuvio) { text = "Nuvio"; dot = 0; }
+        else if (isYouTube(nowOnTv)) {
+            int st = l.linkState();
+            if (st == 2) { text = "Linked"; dot = 0xFF3CCF6E; }
+            else if (st == 1) { text = "Connecting…"; dot = 0xFFE8B33A; }
+            else {
+                text = "Not linked · Link"; dot = 0xFF8A8C93;
+                nowSource.setClickable(true);
+                nowSource.setOnClickListener(v -> { tick(); ytEntering = true; updateYtPrompt(); });
+            }
+        } else { text = ""; dot = 0; }
+        android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder();
+        if (dot != 0) {
+            b.append("● ");
+            b.setSpan(new android.text.style.ForegroundColorSpan(dot), 0, 1, 0);
+        }
+        int from = b.length();
+        b.append(text);
+        int link = text.indexOf("· Link");
+        if (link >= 0) b.setSpan(new android.text.style.ForegroundColorSpan(ui.accent), from + link + 2, from + text.length(), 0);
+        nowSource.setText(b);
+    }
+
     private String syncKey() { return ytMode() ? "sync:youtube" : "sync:" + NUVIO; }
 
     private void onYouTube(Lounge.Now n) {
@@ -1460,7 +1540,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (ytPrompt == null) return;
         Lounge yt = Lounge.get(this);
         // 0.23-beta.19: 3 = linked, YouTube on the TV and nothing heard yet: the link's own status, so it's never silent.
-        int want = yt.linked() ? (isYouTube(nowOnTv) && !ytMode() ? 3 : 0) : ytEntering ? 2
+        int want = yt.linked() ? 0 : ytEntering ? 2
                 : isYouTube(nowOnTv) && !ytNotNow && !prefs.getBool("ytNever", false) ? 1 : 0;
         String key = want + (want == 3 ? "|" + yt.status() : "");
         if (key.equals(ytPromptShown)) return;
@@ -2914,6 +2994,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
             }
         });
         action(c, "TV settings", "Opens them on the TV", null, () -> { tv.key("KEY_MENU"); closePanel(settingsPanel); });
+        String am = prefs.afterOn();   // 1.0
+        pick(c, "After turning on", "What opens once the remote turns the TV on (never over an app you opened)",
+                new String[]{"Free My TV", "Last app used", "Samsung home"}, new int[]{0, 1, 2},
+                "last".equals(am) ? 1 : "home".equals(am) ? 2 : 0, v -> prefs.afterOn(v == 1 ? "last" : v == 2 ? "home" : "fmt"));
+        resetRow(c, "TV", "afterOn");
 
         c = card(p, "Remote mode");
         hint(c, "The toggle at the top switches these on together.");
@@ -3356,31 +3441,210 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     // MARK: - Power, wake and the sleep timer
 
+    /**
+     * 1.0: turning the TV on, with each step in the header ("Waking the TV…", "Turning on…", "Opening Free My TV…") and a
+     * line across the top. As soon as the TV has been sent Power, what Settings > After turning on picks (Free My TV by
+     * default) is asked for every 0.5 s until it's in front; see OpenPlan for when it's left alone.
+     */
     private void wakeUp() {
         // IP Control's power-on alongside the network wake (0.23-beta.18: Bluetooth wake removed; it never woke the TV).
         tv.ipControlPowerOn(ok -> {});
+        cancelOpenPlan(null);
+        planTried = false;
+        wakeFailed = false;
         if (tv.macs().isEmpty()) {
             tv.log("Wake: no MAC address saved for this TV yet (the network wake needs one)");
             toast("Turn the TV on once with its remote, so the phone learns its address for waking it.");
-            tv.waitForOn(15_000, ok -> { if (ok) { toast("TV is on"); launchHomeWhenConnected = true; tv.connect(); } });
+            wakeProgress("Waiting for the TV…", 0.2f);
+            tv.waitForOn(15_000, ok -> {
+                if (!ok) { wakeDone(false); return; }
+                startOpenPlan();
+                if (openPlan != null) openPlan.on();
+                else wakeDone(true);
+                tv.connect();
+            });
             return;
         }
-        toast("Turning the TV on…");
-        tvSub.setText("Waking the TV… (tap to stop)");   // 0.23-beta.16: up to 60 s now
-        tvSub.setVisibility(View.VISIBLE);
+        wakeProgress("Waking the TV…", 0.2f);
         h.removeCallbacks(wakeHint);
         h.postDelayed(wakeHint, 30_000);   // 0.23-beta.12: a hint if nothing has answered (30 s, of the 60 s window)
-        tv.wake(ok -> {
+        tv.wake(step -> {
+            if (step == 1) { wakeProgress("Turning on…", 0.45f); startOpenPlan(); }
+        }, ok -> {
             h.removeCallbacks(wakeHint);
-            if (!ok) {
-                tvSub.setText("");
-                toast("The TV didn't wake up. Check “Power On with Mobile” is on in the TV's settings.");
-                return;
-            }
-            toast("TV is on");
-            launchHomeWhenConnected = true;
+            if (!ok) { cancelOpenPlan(null); wakeDone(false); return; }
+            if (openPlan == null) startOpenPlan();   // on without a Power key (a wake packet did it)
+            if (openPlan != null) openPlan.on();
+            else wakeDone(true);
             tv.connect();
         });
+    }
+
+    // MARK: - 1.0: power-on progress in the header
+
+    private String wakeText;
+    private boolean wakeFailed;
+    private ProgressLine topLine, subLine;
+
+    /** text null: the steps are over (the header goes back to "On the TV: …"). */
+    private void wakeProgress(String text, float f) {
+        if (wakeText == null && text != null) { if (topLine != null) topLine.reset(); if (subLine != null) subLine.reset(); }   // a new run
+        wakeText = text;
+        for (ProgressLine l : new ProgressLine[]{topLine, subLine}) {
+            if (l == null) continue;
+            l.setVisibility(text == null || wakeFailed ? View.GONE : View.VISIBLE);
+            if (text != null) l.to(f);
+        }
+        if (powerButton instanceof Views.HoldFrame) ((Views.HoldFrame) powerButton).busy(text != null && !wakeFailed);
+        updateSub();
+    }
+
+    private void wakeDone(boolean ok) {
+        if (ok) {
+            wakeFailed = false;
+            wakeProgress(null, -1);
+            toast("TV is on");
+        } else {
+            wakeFailed = true;
+            wakeProgress("Couldn't wake the TV · Try again", -1);
+            toast("The TV didn't wake up. Check “Power On with Mobile” is on in the TV's settings.");
+        }
+    }
+
+    /** A thin line that fills to a fraction, smoothly, with a slow shimmer while it waits. */
+    private final class ProgressLine extends View {
+        private float f, shown;
+        private final android.graphics.Paint track = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                fill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        ProgressLine() {
+            super(MainActivity.this);
+            track.setColor(ui.surface2);
+            fill.setColor(ui.accent);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        void to(float target) { f = Math.max(0f, Math.min(1f, target)); invalidate(); }
+
+        void reset() { f = 0; shown = 0; }
+
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            float r = getHeight() / 2f;
+            c.drawRoundRect(new android.graphics.RectF(0, 0, getWidth(), getHeight()), r, r, track);
+            // Moves towards the target, and creeps on a little while a step takes time, so it never looks stuck.
+            float goal = Math.min(0.97f, f + 0.08f);
+            shown += (shown < f ? (f - shown) * 0.12f : (goal - shown) * 0.004f);
+            c.drawRoundRect(new android.graphics.RectF(0, 0, getWidth() * shown, getHeight()), r, r, fill);
+            if (getVisibility() == VISIBLE) postInvalidateOnAnimation();
+        }
+    }
+
+    // MARK: - 1.0: opening Free My TV (or the last app) after turning on, never over an app you opened
+
+    /**
+     * Started once per Power tap, when the TV has been sent Power (or says "on"). Every 0.5 s: done if the app is in
+     * front (Autorun Last App may have opened it already: nothing is sent then); else asked for, again 2 s after an
+     * accepted ask. Given up, and nothing opened, when: anything is pressed in this remote; one of the apps the remote
+     * knows (the home bar's, the players, YouTube, recent and pinned apps) is in front; the TV's input changed since it
+     * came on; 20 s have passed since "on" (35 s since the start). Never carried over to a later connection.
+     */
+    private final class OpenPlan {
+        final String id, name;
+        final long startedAt = SystemClockNow();
+        long onAt, askedAt, checkedOthersAt;
+        String inputAtOn;
+        boolean over, checking;
+
+        OpenPlan(String id, String name) { this.id = id; this.name = name; }
+
+        void on() {
+            if (over || onAt > 0) return;
+            onAt = SystemClockNow();
+            wakeProgress("Opening " + name + "…", 0.75f);
+            tv.tvStates(st -> inputAtOn = st == null ? null : st.optString("inputSource", null));
+        }
+
+        final Runnable step = new Runnable() {
+            @Override public void run() {
+                if (over) return;
+                long now = SystemClockNow();
+                if (onAt > 0 && now - onAt > 20_000 || now - startedAt > 35_000) { end("gave up: " + name + " wasn't in front within 20 s", false); return; }
+                h.postDelayed(this, 500);
+                if (checking) return;
+                checking = true;
+                tv.visible(id, v -> {
+                    checking = false;
+                    if (over) return;
+                    if (Boolean.TRUE.equals(v)) { end(name + " is in front" + (askedAt == 0 ? " (the TV opened it itself)" : ""), true); return; }
+                    if (onAt > 0 && SystemClockNow() - checkedOthersAt > 1500) checkOthers();
+                    if (SystemClockNow() - askedAt >= 2000) {
+                        askedAt = SystemClockNow();
+                        tv.launchQuick(id, ok -> {});
+                    }
+                });
+            }
+        };
+
+        /** Another app in front, or another input: you chose something else, so it's left alone. */
+        void checkOthers() {
+            checkedOthersAt = SystemClockNow();
+            List<String> others = new ArrayList<>();
+            for (Tv.App a : tv.apps()) if (!a.id.equals(id) && !others.contains(a.id)) others.add(a.id);
+            for (String[] pl : Prefs.PLAYERS) for (String x : pl) if (!x.equals(id) && !others.contains(x)) others.add(x);
+            for (String y : YOUTUBE_IDS) if (!y.equals(id) && !others.contains(y)) others.add(y);
+            for (String e : prefs.recent()) if (!idOf(e).equals(id) && !others.contains(idOf(e))) others.add(idOf(e));
+            for (String t : prefs.tiles()) { String x = idOf(t); if (!x.isEmpty() && !x.startsWith("input:") && !x.equals(id) && !others.contains(x)) others.add(x); }
+            tv.anyVisible(others, other -> {
+                if (over || other == null || other.isEmpty()) return;
+                nowOnTv = other;
+                end("left alone: " + label(other + "|") + " is in front", true);
+            });
+            if (inputAtOn != null && tv.hasIpControl()) tv.tvStates(st -> {
+                String in = st == null ? null : st.optString("inputSource", null);
+                if (over || in == null || in.equals(inputAtOn)) return;
+                end("left alone: the TV's input changed to " + in, true);
+            });
+        }
+
+        void end(String why, boolean ok) {
+            if (over) return;
+            over = true;
+            h.removeCallbacks(step);
+            tv.log("After turning on: " + why);
+            if (openPlan == this) openPlan = null;
+            if (onAt > 0 || ok) wakeDone(true);
+            else if (!tv.waking) wakeProgress(null, -1);
+            checkNowOnTv(false);
+        }
+    }
+
+    private OpenPlan openPlan;
+
+    /** What Settings > After turning on asks for: "fmt" (when the TV has it), "last" or "home". */
+    private boolean planTried;   // once per Power tap: a plan that was cancelled doesn't come back
+
+    private void startOpenPlan() {
+        if (openPlan != null || planTried) return;
+        planTried = true;
+        String mode = prefs.afterOn();
+        String id = null, name = null;
+        if ("fmt".equals(mode) && tv.hasFmt()) { id = Tv.FREE_MY_TV; name = "Free My TV"; }
+        else if ("last".equals(mode)) {
+            String last = prefs.lastApp();
+            if (!idOf(last).isEmpty() && !idOf(last).startsWith("input:")) { id = idOf(last); name = label(last); }
+        }
+        if (id == null) return;
+        openPlan = new OpenPlan(id, name);
+        tv.log("After turning on: asking for " + name);
+        h.post(openPlan.step);
+    }
+
+    /** Anything pressed in the remote (or Stop) ends the plan: what you chose wins. */
+    private void cancelOpenPlan(String why) {
+        OpenPlan pl = openPlan;
+        if (pl == null) return;
+        openPlan = null;
+        pl.end(why != null ? why : "left alone: something was pressed in the remote", pl.onAt > 0);
     }
 
     private final Runnable wakeHint = () -> {
@@ -3388,7 +3652,6 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         Toast.makeText(this, "If it doesn't turn on, enable Power On with Mobile in the TV's settings (General > External Device Manager or Network > Expert Settings).", Toast.LENGTH_LONG).show();
     };
 
-    private boolean launchHomeWhenConnected;
 
     private void showSleepTimer() {
         long at = prefs.sleepAt();
@@ -3432,6 +3695,13 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private void tickSub() { updateSub(); h.postDelayed(subTick, 30_000); }
 
     private void updateSub() {
+        if (wakeText != null) {   // 1.0: the power-on steps, in the accent colour
+            tvSub.setText(wakeText);
+            tvSub.setTextColor(wakeFailed ? ui.text2 : ui.accent);
+            tvSub.setVisibility(View.VISIBLE);
+            return;
+        }
+        tvSub.setTextColor(ui.text3);
         long at = prefs.sleepAt();
         String s = "";
         switch (tv.state()) {
@@ -3766,10 +4036,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private static final String[][] TOUR = {
         {"remote", "Touchpad and its styles", "Pick a style with the icons at the top: Touchpad, Arrows, Mouse and Point. The other corner has Invert and Left-handed. The small pads on Playing and Apps have Touchpad, Arrows and Pointer; tap Pointer again for the gyro."},
         {"remote", "More buttons", "Tap here, or swipe up: Numbers (channels and digits), Media (colour keys and playback) and TV (Source, Guide, Info, Menu). Close is in the same place."},
-        {"playing", "What's playing", "With Nuvio the card shows the title and a bar: drag it to jump (Sync with TV keeps it in step). Other apps get the skip slider: tap « » or drag the dot to skip further."},
+        {"playing", "What's playing", "With Nuvio, or YouTube once linked (Settings > YouTube link), the card shows the title and a bar: drag it to jump (Sync with TV keeps it in step). Other apps get the skip slider: tap « » or drag the dot to skip further."},
         {"apps", "Apps", "Continue where you left off, your recent apps (hold one for its name), your pinned apps and every app on the TV. Hold a pinned tile to change it."},
         {"", "Remote mode", "The phone's volume buttons and back gesture work the TV, and the screen stays on while you use it."},
-        {"", "Power and the sleep timer", "Tap to turn the TV on. Hold to turn it off; keep holding for the sleep timer."}
+        {"", "Power and the sleep timer", "Tap to turn the TV on: the steps show under the TV's name, and Free My TV opens unless you open something first. Hold to turn it off; keep holding for the sleep timer. Hold Back to close an app."}
     };
 
     private void startTour() {
@@ -3975,7 +4245,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 retries = 0;
                 bannerBox.setVisibility(View.GONE);
                 tvName.setText(tv.tvName());
-                if (launchHomeWhenConnected) { launchHomeWhenConnected = false; h.postDelayed(() -> tv.launch(Tv.FREE_MY_TV, null), 2500); }
+                if (wakeFailed) { wakeFailed = false; wakeProgress(null, -1); }   // 1.0: on after all (its own remote, say)
+                // 1.0: Free My TV after turning on is OpenPlan's (the old 2.5 s launch here also fired on later reconnects).
                 // 0.23: a first run left half way (the app closed during it) picks up at the top three.
                 if (prefs.fresh() && !prefs.onboarded() && onboardPanel == null && setupPanel == null) showTopThree();
                 checkNowOnTv(true);
@@ -4809,7 +5080,11 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         if (playIcon != null) playIcon.setImageDrawable(Icons.of(Actions.playing ? Icons.PAUSE : Icons.PLAY, ui.dark ? 0xFF111111 : Color.WHITE, true));
     }
 
-    @Override public void tick() { lastUse = SystemClockNow(); if (prefs.vibration()) Views.tick(root, true); }
+    @Override public void tick() {
+        lastUse = SystemClockNow();
+        if (openPlan != null) cancelOpenPlan(null);   // 1.0: you chose something: Free My TV isn't opened over it
+        if (prefs.vibration()) Views.tick(root, true);
+    }
 
     // MARK: - Lifecycle: connected only while open
 

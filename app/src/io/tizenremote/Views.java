@@ -616,8 +616,21 @@ final class Views {
             return true;
         }
 
+        /** 1.0: a turning arc round the button while something it started is under way (turning the TV on). */
+        private boolean busy;
+        private Paint busyPaint;
+
+        void busy(boolean on) { if (busy != on) { busy = on; invalidate(); } }
+
         @Override protected void dispatchDraw(Canvas c) {
             super.dispatchDraw(c);
+            if (busy && !active) {
+                float inset = ui.dp(2);
+                float a = (SystemClock.uptimeMillis() % 1100) / 1100f * 360f;
+                if (busyPaint == null) { busyPaint = new Paint(ringPaint); busyPaint.setColor(ui.accent); }
+                c.drawArc(new RectF(inset, inset, getWidth() - inset, getHeight() - inset), a, 100, false, busyPaint);
+                postInvalidateOnAnimation();
+            }
             if (!active || stagesMs.length == 0) return;
             long held = SystemClock.uptimeMillis() - downAt;
             if (held < 150) return;

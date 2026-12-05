@@ -1443,15 +1443,24 @@ final class Tv {
         }, "wake-knock").start();
     }
 
-    void wake(Callback<Boolean> done) {
+    /** 1.0: the steps of a wake, for the header: 1 the TV was sent Power from standby, 2 the TV says "on". */
+    interface WakeSteps { void step(int n); }
+
+    void wake(Callback<Boolean> done) { wake(null, done); }
+
+    /**
+     * Turns the TV on. 1.0: from the first moment the TV's own server is asked every 0.4 s, while the wake packets go
+     * (every 0.3 s for the first 4 s, then every second, with a knock on the remote channel every 2 s, as Samsung's Smart
+     * View SDK does). The first "standby" answer gets KEY_POWER over the remote channel at once (0.23-beta.17: this TV
+     * hears the network in standby but ignores wake packets), again at most every 5 s while it still says "standby", and
+     * never once it says "on". Done when it says "on", or after 60 s.
+     */
+    void wake(WakeSteps steps, Callback<Boolean> done) {
         waking = true;
         wakeCancelled = false;
-        String mac = mac();
         String h = host();
         List<String> allMacs = macs();
         side.execute(() -> {
-            // 0.23-beta.12: a burst first (every 300 ms for 4 s) to every address and every MAC we know, with Wi-Fi's
-            // multicast lock held (some phones drop broadcasts without it), then the rounds below.
             android.net.wifi.WifiManager.MulticastLock lock = null;
             try {
                 android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
@@ -1461,56 +1470,37 @@ final class Tv {
             android.net.Network wifi = wifiNetwork();
             log("Wake: MAC " + String.join(", ", allMacs) + " to " + String.join(", ", targets) + " on ports 9 and 7, "
                     + (wifi != null ? "over Wi-Fi" : "Wi-Fi network not found (sent on the default network)"));
-            long burst = System.currentTimeMillis();
-            int rounds = 0, sentN = 0, failedN = 0;
-            while (System.currentTimeMillis() - burst < 4000) {
-                for (String m : allMacs) {
-                    int[] r = sendMagic(m, targets, wifi, rounds == 0 ? this::log : null);
-                    sentN += r[0]; failedN += r[1];
-                }
-                rounds++;
-                try { Thread.sleep(300); } catch (InterruptedException e) { break; }
-            }
-            if (failedN > 0 || sentN == 0) log("Wake: " + sentN + " packets sent, " + failedN + " failed");
-            // 0.23-beta.16: as Samsung's own Smart View SDK wakes a TV: a 60 s window, packets every second, and every 2 s
-            // a knock on the TV's server (8001) and its remote channel (8002, with our token): a TV whose Wi-Fi only
-            // listens now and then is caught, and a connection to a TV in standby is itself what turns it on.
-            // 1.21: after a long sleep the TV's Wi-Fi only listens now and then: a packet every second for up to
-            // 30 seconds (was every 3 s for 20 s), and if the old address stays silent, the TV is looked for again
-            // by its Wi-Fi address (the router may have given it a new one while it was off).
-            boolean sent = false;
-            boolean up = false;
-            boolean looked = false;
+            long start = System.currentTimeMillis();
+            boolean sent = false, up = false, looked = false, answered = false;
             String at = h;
-            // 1.22: timed by the clock. A TV in standby answers at once ("standby"), so 30 rounds took about 6 s, not 30.
-            long start = burst;
-            boolean answered = false;
-            int knock = 0;
-            // 0.23-beta.17: packets and knocks only while the TV doesn't answer at all; once it answers "standby",
-            // KEY_POWER over its remote channel (the beta.16 log: the Q80C answered "standby" in 4.4 s and ignored a
-            // minute of packets). Again at most every 5 s while it still says standby; never once it says "on".
-            long lastKey = 0;
-            int keys = 0;
+            long lastKey = 0, lastMagic = 0, lastKnock = 0;
+            int keys = 0, sentN = 0, failedN = 0;
             while (!up && !wakeCancelled && System.currentTimeMillis() - start < 60_000) {
                 long round = System.currentTimeMillis();
-                JSONObject info = info(at, 900);
-                if (info == null) {
-                    for (String m : allMacs) sent |= sendMagic(m, wakeTargets(at), wifiNetwork(), null)[0] > 0;
-                    if (knock++ % 2 == 0) knockRemote(at);
+                long since = round - start;
+                // Packets and knocks only while the TV doesn't answer at all.
+                if (!answered && round - lastMagic >= (since < 4000 ? 300 : 1000)) {
+                    lastMagic = round;
+                    for (String m : allMacs) {
+                        int[] r = sendMagic(m, since < 300 ? targets : wakeTargets(at), wifi, since < 300 ? this::log : null);
+                        sentN += r[0]; failedN += r[1];
+                        sent |= r[0] > 0;
+                    }
                 }
+                if (!answered && round - lastKnock >= 2000) { lastKnock = round; knockRemote(at); }
+                JSONObject info = info(at, 600);
                 if (info != null && !answered) {
                     answered = true;
-                    log("Wake: the TV first answered after " + (System.currentTimeMillis() - start) / 100 / 10f + " s ("
-                            + powerOf(info) + ")");
+                    log("Wake: the TV first answered after " + (System.currentTimeMillis() - start) / 100 / 10f + " s (" + powerOf(info) + ")");
                 }
-                if (info == null && !looked && round - start >= 15_000) {
+                if (info == null && !looked && since >= 15_000) {
                     looked = true;
                     String found = findAgain();
                     if (found != null && !found.equals(at)) {
                         log("Wake: the TV answers at a new address, " + found);
                         prefs.edit().putString("host", found).apply();
                         at = found;
-                        info = info(at, 900);
+                        info = info(at, 600);
                     }
                 }
                 if (info != null) {
@@ -1520,20 +1510,65 @@ final class Tv {
                         boolean ok = powerKeyFromStandby(at);
                         lastKey = System.currentTimeMillis();
                         keys++;
-                        if (ok) sent = true;
+                        if (ok) {
+                            sent = true;
+                            if (keys == 1 && steps != null) main.post(() -> steps.step(1));
+                        }
                         log("Wake: standby → " + (ok ? "sent KEY_POWER" : "KEY_POWER not sent") + (keys > 1 ? " (" + keys + ")" : ""));
                     }
                 }
-                long rest = 1000 - (System.currentTimeMillis() - round);
+                long rest = 400 - (System.currentTimeMillis() - round);
                 if (!up && rest > 0) try { Thread.sleep(rest); } catch (InterruptedException e) { break; }
             }
             try { if (lock != null) lock.release(); } catch (RuntimeException ignored) {}
+            if (failedN > 0 || sentN == 0 && !answered) log("Wake: " + sentN + " packets sent, " + failedN + " failed");
             String secs = (System.currentTimeMillis() - start) / 100 / 10f + " s";
             log("Wake: " + (up ? "on after " + secs + (keys > 0 ? " (KEY_POWER from standby)" : "")
                     : wakeCancelled ? "stopped" : answered ? "the TV answered but didn't turn on in 60 s"
                     : sent ? "no answer in 60 s" : "couldn't send"));
             waking = false;
             boolean ok = up;
+            if (ok && steps != null) main.post(() -> steps.step(2));
+            main.post(() -> done.done(ok));
+        });
+    }
+
+    /**
+     * 1.0: the first of these apps the TV's server says is in front (visible), asked all at once; done(null) when none
+     * is, or done("") when the TV didn't answer at all. For "never open Free My TV over an app you opened".
+     */
+    void anyVisible(List<String> ids, Callback<String> done) {
+        String h = host();
+        if (ids.isEmpty()) { done.done(null); return; }
+        java.util.concurrent.atomic.AtomicInteger left = new java.util.concurrent.atomic.AtomicInteger(ids.size());
+        java.util.concurrent.atomic.AtomicInteger answers = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicReference<String> found = new java.util.concurrent.atomic.AtomicReference<>();
+        for (String id : ids) {
+            visiblePool.execute(() -> {
+                String body = http("GET", "http://" + h + ":8001/api/v2/applications/" + enc(id), null, null, 900);
+                if (body != null) {
+                    answers.incrementAndGet();
+                    try { if (new JSONObject(body).optBoolean("visible")) found.compareAndSet(null, id); } catch (Exception ignored) {}
+                }
+                if (left.decrementAndGet() == 0) {
+                    String r = found.get() != null ? found.get() : answers.get() == 0 ? "" : null;
+                    main.post(() -> done.done(r));
+                }
+            });
+        }
+    }
+
+    private final ExecutorService visiblePool = Executors.newFixedThreadPool(8);
+
+    /** 1.0: one quick request to open an app (the TV's server only); done(accepted). */
+    void launchQuick(String appId, Callback<Boolean> done) {
+        String h = host();
+        String hub = HUB_IDS.get(appId);
+        side.execute(() -> {
+            String r = null;
+            if (hub != null) r = http("POST", "http://" + h + ":8001/api/v2/applications/" + enc(hub), "", null, 1500);
+            if (r == null) r = http("POST", "http://" + h + ":8001/api/v2/applications/" + enc(appId), "", null, 1500);
+            boolean ok = r != null;
             main.post(() -> done.done(ok));
         });
     }

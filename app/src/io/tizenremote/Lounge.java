@@ -195,7 +195,13 @@ final class Lounge {
         loop.execute(() -> run(g));
     }
 
+    /** 1.0: 0 not linked, 1 linked and connecting (or trying again), 2 linked and connected. */
+    int linkState() { return !linked() ? 0 : running && connected ? 2 : 1; }
+
+    private volatile boolean connected;
+
     void stop() {
+        connected = false;
         if (!running) return;
         running = false;
         generation++;
@@ -212,6 +218,7 @@ final class Lounge {
             try {
                 status("Connecting to YouTube…");
                 bind();
+                connected = true;
                 status("Connected. Play something in YouTube on the TV.");
                 command("getNowPlaying");   // what's on now, even if nothing changes
                 while (running && g == generation && sid != null) {
@@ -225,6 +232,7 @@ final class Lounge {
                 if (e instanceof HttpError && (((HttpError) e).code == 401 || ((HttpError) e).code == 403))
                     prefs.edit().putLong("expires", 1).apply();   // asked for a new token next time
                 sid = null;
+                connected = false;
                 setNow(null);
                 String why = e instanceof HttpError ? "HTTP " + ((HttpError) e).code : e.getMessage() != null && e.getMessage().startsWith("no ") ? e.getMessage() : e.getClass().getSimpleName();
                 status("Couldn't connect to YouTube (" + why + "). Trying again…");
