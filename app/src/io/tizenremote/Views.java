@@ -744,6 +744,8 @@ final class Views {
         int level = -1;
         /** 0.23-beta.18: false while the TV is off: no track, no touch. */
         boolean enabled = true;
+        /** 1.0.1: the level may be out of date: the fill and thumb dim. */
+        boolean stale;
 
         VolumeBar(Context c, Ui ui, Volume v) {
             super(c);
@@ -776,6 +778,9 @@ final class Views {
             RectF t = new RectF(0, cy - h / 2, getWidth(), cy + h / 2);
             c.drawRoundRect(t, h / 2, h / 2, track);
             if (level < 0) return;
+            int alpha = stale ? 100 : 255;
+            fill.setAlpha(alpha);
+            thumb.setAlpha(alpha);
             float x = getWidth() * level / 100f;
             RectF f = new RectF(0, cy - h / 2, Math.max(h, x), cy + h / 2);
             c.drawRoundRect(f, h / 2, h / 2, fill);

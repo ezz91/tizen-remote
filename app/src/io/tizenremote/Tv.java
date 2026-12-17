@@ -46,6 +46,8 @@ final class Tv {
         default void onImeStart(String text) {}
         default void onImeEnd() {}
         default void onApps(List<App> apps) {}
+        /** 1.0.1: the TV's volume (or -1 when unknown) and mute (null when not known) changed. Main thread. */
+        default void onVolume(int level, Boolean mute) {}
     }
 
     /** An installed app as the TV lists it. */
@@ -240,13 +242,15 @@ final class Tv {
                     info = info(found, 2500);
                 }
             }
-            if (info == null) { setState(State.OFF, "The TV isn't answering. It may be off."); return; }
+            if (info == null) { offBy = "8001 not answering (connect)"; setState(State.OFF, "The TV isn't answering. It may be off."); return; }
             saveInfo(info);
             JSONObject device = info.optJSONObject("device");
             if (device != null && "standby".equalsIgnoreCase(device.optString("PowerState"))) {
+                offBy = "8001 said standby (connect)";
                 setState(State.OFF, "The TV is in standby.");
                 return;
             }
+            contact("8001");
             openSocket(gen);
         });
     }
@@ -306,6 +310,7 @@ final class Tv {
                 String token = data != null ? data.optString("token") : "";
                 log(token.isEmpty() ? "Connected with the saved permission" : (paired() ? "Connected" : "New permission from the TV (Allow)"));
                 if (!token.isEmpty()) prefs.edit().putString("token", token).apply();
+                contact("8002");
                 setState(State.CONNECTED, "");
                 flushPending();
                 main.removeCallbacks(keepAlive);
@@ -1040,6 +1045,10 @@ final class Tv {
             if (res != null) {
                 if (statesFails >= 3) log("IP Control: getTVStates answers again");
                 statesFails = 0;
+                contact("IP Control");
+                noteSoundOutput(res);
+                int v = res.optInt("volume", -1);
+                if (v >= 0 && v <= 100 && res.opt("volume") instanceof Number) noteVolume(v, null);
             } else if (++statesFails >= 3) {
                 statesNextTry = System.currentTimeMillis() + 60_000;
                 if (statesFails == 3) log("IP Control: getTVStates failed 3 times in a row; asking every 60 s until it answers (not logged again)");
@@ -1381,6 +1390,7 @@ final class Tv {
      */
     void noteStandby() {
         if (state == State.OFF) return;
+        offBy = "8001 said standby";
         log("The TV says standby: the remote counts it as off");
         disconnect();
         setState(State.OFF, "The TV is in standby.");
@@ -1731,6 +1741,7 @@ final class Tv {
                 int a = r.indexOf("<CurrentVolume>"), b = r.indexOf("</CurrentVolume>");
                 if (a >= 0 && b > a) try { v = Integer.parseInt(r.substring(a + 15, b).trim()); } catch (NumberFormatException ignored) {}
             }
+            if (v >= 0) { contact("volume read"); noteVolume(v, null); }
             int out = v;
             main.post(() -> cb.done(out));
         });
@@ -1782,7 +1793,8 @@ final class Tv {
                     want = volumeWanted;
                     if (want == sent) { volumeQueued = false; return; }
                 }
-                soap(h, "SetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>" + want + "</DesiredVolume>");
+                String ok = soap(h, "SetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>" + want + "</DesiredVolume>");
+                if (ok != null) { knownVolume = want; knownAt = System.currentTimeMillis(); }   // 1.0.1: the TV took it
                 sent = want;
             }
         });
@@ -1813,5 +1825,143 @@ final class Tv {
         h.put("Content-Type", "text/xml; charset=\"utf-8\"");
         h.put("SOAPAction", "\"urn:schemas-upnp-org:service:RenderingControl:1#" + action + "\"");
         return http("POST", url, envelope, h, 1500);
+    }
+
+    // MARK: - 1.0.1: knowing the TV is on (any answer counts), and checking once before refusing
+
+    private volatile long contactAt;
+    private volatile String contactBy = "none yet";
+    /** What last made the remote count the TV as off, for the log when a press is refused. */
+    private volatile String offBy = "";
+    private long lastRecheck;
+
+    /**
+     * Something on the TV answered: the remote channel (8001/8002), IP Control, the media renderer, a volume event, the
+     * Bluetooth mouse. A remote that still counts the TV as off (an old "standby", read while it was starting) checks
+     * the TV's server again and reconnects, at most every 5 s. Any thread.
+     */
+    void contact(String by) {
+        contactAt = System.currentTimeMillis();
+        contactBy = by;
+        if (state != State.OFF || waking) return;
+        main.post(() -> {
+            if (state != State.OFF || waking || host().isEmpty()) return;
+            long now = System.currentTimeMillis();
+            if (now - lastRecheck < 5000) return;
+            lastRecheck = now;
+            log("The TV answered (" + by + ") while counted as off: checking and reconnecting");
+            state = State.IDLE;
+            connect();   // asks 8001 first: a TV really in standby goes back to off
+        });
+    }
+
+    /** Where the remote's idea of the TV's power came from, for the log. */
+    String stateSource() {
+        long ago = contactAt == 0 ? -1 : (System.currentTimeMillis() - contactAt) / 1000;
+        return "state " + state + (state == State.OFF && !offBy.isEmpty() ? " (from " + offBy + ")" : "")
+                + ", last answer: " + contactBy + (ago < 0 ? "" : " " + ago + " s ago");
+    }
+
+    /**
+     * Before refusing a press because the remote isn't connected: the TV's own server is asked once (1 s). done(null)
+     * when it says "on" (reconnecting if needed; the press then goes ahead), else done(why) for the toast. Only an
+     * unreachable server or "standby" counts as off.
+     */
+    void ensureOn(String what, Callback<String> done) {
+        if (connected()) { done.done(null); return; }
+        String h = host();
+        if (h.isEmpty()) { done.done("no TV set up"); return; }
+        String before = stateSource();
+        visiblePool.execute(() -> {
+            JSONObject info = info(h, 1000);
+            String ps = info == null ? null : powerOf(info);
+            main.post(() -> {
+                if ("on".equals(ps)) {
+                    contact("8001");
+                    log(what + ": not connected (" + before + "), but the TV says on: reconnecting and sending");
+                    if (state == State.OFF || state == State.FAILED || state == State.IDLE) { state = State.IDLE; connect(); }
+                    done.done(null);
+                    return;
+                }
+                log(what + " refused: the TV " + (info == null ? "isn't answering on 8001" : "says " + ps) + " (" + before + ")");
+                if ("standby".equals(ps)) noteStandby();
+                done.done(info == null ? "the TV isn't answering" : "the TV is in standby");
+            });
+        });
+    }
+
+    /** Runs then on the main thread once the remote channel is connected, or after maxMs anyway. */
+    void whenConnected(long maxMs, Runnable then) {
+        long end = System.currentTimeMillis() + maxMs;
+        main.post(new Runnable() {
+            @Override public void run() {
+                if (connected() || System.currentTimeMillis() >= end) { then.run(); return; }
+                main.postDelayed(this, 100);
+            }
+        });
+    }
+
+    // MARK: - 1.0.1: the volume as the TV has it (events, reads, our own changes), shared with the lock-screen controls
+
+    volatile int knownVolume = -1;
+    volatile long knownAt;
+    /** IP Control says the sound goes to a soundbar, ARC or Bluetooth: only the volume keys work then. */
+    volatile boolean soundbar;
+    private String soundOutputSeen;
+
+    private final Gena gena = new Gena(new Gena.Sink() {
+        public void changed(int level, Boolean mute) {
+            contact("volume event");
+            if (mute != null) muted = mute;
+            if (level >= 0) noteVolume(level, mute);
+            else main.post(() -> { for (Listener l : listeners) l.onVolume(knownVolume, mute); });
+        }
+        public void log(String line) { Tv.this.log(line); }
+    });
+
+    /** Volume events from the TV while the app is on screen. */
+    void startVolumeEvents() { if (!host().isEmpty()) gena.start(host()); }
+    void stopVolumeEvents() { gena.stop(); }
+    boolean volumeEventsLive() { return gena.live(); }
+
+    private void noteVolume(int v, Boolean mute) {
+        knownVolume = v;
+        knownAt = System.currentTimeMillis();
+        main.post(() -> { for (Listener l : listeners) l.onVolume(v, mute); });
+    }
+
+    /**
+     * Whether the level can be trusted for an exact change: read, set or heard in an event within maxAgeMs, or kept
+     * current by a live event subscription. Never with a soundbar (its level isn't the TV's).
+     */
+    boolean volumeFresh(long maxAgeMs) {
+        if (knownVolume < 0 || soundbar) return false;
+        return System.currentTimeMillis() - knownAt <= maxAgeMs || gena.live();
+    }
+
+    /** The sound output in getTVStates (its name differs by model): a soundbar, ARC, optical or Bluetooth. */
+    private void noteSoundOutput(JSONObject res) {
+        String key = null, value = null;
+        for (java.util.Iterator<String> it = res.keys(); it.hasNext(); ) {
+            String k = it.next();
+            String lk = k.toLowerCase(java.util.Locale.ROOT);
+            if (lk.contains("output") || lk.contains("speaker")) {
+                Object o = res.opt(k);
+                if (o instanceof String || o instanceof Number) { key = k; value = String.valueOf(o); break; }
+            }
+        }
+        String seen = key == null ? "" : key + "=" + value;
+        boolean bar = value != null && value.toLowerCase(java.util.Locale.ROOT)
+                .matches(".*(soundbar|sound ?bar|arc|optical|bluetooth|\\bbt\\b|external|receiver|headphone|hdmi).*")
+                && !value.toLowerCase(java.util.Locale.ROOT).matches(".*(internal|tv ?speaker).*");
+        if (!seen.equals(soundOutputSeen)) {
+            soundOutputSeen = seen;
+            if (key == null) log("IP Control: no sound output in getTVStates (" + res.names() + "); volume as usual");
+            else log("Sound output (IP Control " + key + "): " + value + (bar ? ": volume keys only" : ""));
+        }
+        if (bar != soundbar) {
+            soundbar = bar;
+            main.post(() -> { for (Listener l : listeners) l.onVolume(knownVolume, null); });
+        }
     }
 }

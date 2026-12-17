@@ -8,7 +8,7 @@ Wi-Fi.
 Built to go with [Free My TV for Samsung](https://github.com/ezz91/free-my-tv-samsung) and its patched Nuvio TV, and
 works with any Samsung Tizen TV (2021 and newer tested; developed on a 2023 QLED).
 
-**Latest release: [Tizen Remote 1.0](https://github.com/ezz91/tizen-remote/releases/tag/v1.0)**
+**Latest release: [Tizen Remote 1.0.1](https://github.com/ezz91/tizen-remote/releases/tag/v1.0.1)**
 
 <p>
   <img src="docs/images/remote.png" width="230" alt="Remote tab: the touchpad with its four styles, Invert and Left-handed, the More buttons pill, the volume bar and Keyboard, Home, Back">
@@ -88,7 +88,7 @@ works with any Samsung Tizen TV (2021 and newer tested; developed on a 2023 QLED
 
 ## Install
 
-1. Download `TizenRemote-1.0.apk` from [Releases](https://github.com/ezz91/tizen-remote/releases/latest) on the
+1. Download `TizenRemote-1.0.1.apk` from [Releases](https://github.com/ezz91/tizen-remote/releases/latest) on the
    phone.
 2. Open it and allow installing from this source when Android asks.
 3. Updates install over the previous version and keep your settings and pairing.
@@ -134,7 +134,7 @@ Tizen Remote. The patch adds:
 
 ## Versions
 
-1.0 is the first stable release. What changed in each version: [`CHANGELOG.md`](CHANGELOG.md).
+1.0.1 is the latest (volume in step with the TV, and an input fix); 1.0 was the first stable release. What changed in each version: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Build
 

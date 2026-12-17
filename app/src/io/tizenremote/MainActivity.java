@@ -340,7 +340,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         try { if ("playing".equals(id) && nowOnTv.startsWith("input:") && tv != null && tv.connected()) inputOrNuvio(nowOnTv); }
         catch (RuntimeException e) { tv.log("Playing check: " + e); }
         try { updateNowWatch(); } catch (RuntimeException e) { tv.log("Nuvio link: " + e); }   // 0.23-beta.11
-        if (tv != null && tv.connected() && volumeBar != null && volumeBar.level < 0) h.post(readVolume);   // 0.23-beta.18
+        if (tv != null && tv.connected() && volumeBar != null) h.post(readVolume);   // 0.23-beta.18; 1.0.1: every tab change
         for (LinearLayout cell : tabViews) {
             String[] t = (String[]) cell.getTag();
             boolean on = t[0].equals(id);
@@ -800,13 +800,42 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     /** Sends a key, or says it wasn't sent. */
     private void send(String key) {
         if (tv.connected()) { tv.key(key); return; }
-        notSent();
+        withTv(key, () -> tv.key(key));
     }
 
+    /**
+     * 1.0.1: a press that finds the remote not connected no longer refuses straight away (an old "standby" or a dropped
+     * channel said "not connected" while the TV was plainly on). The TV's server is asked once (1 s): on, it reconnects
+     * and the press goes ahead (keys wait for the channel, up to 3 s); only no answer or "standby" refuses, and the log
+     * says what the remote's idea of the TV came from.
+     */
+    private void withTv(String what, Runnable action) {
+        if (tv.connected()) { action.run(); return; }
+        tv.ensureOn(what, why -> {
+            if (why != null) { refuse(why); return; }
+            tv.whenConnected(3000, action);
+        });
+    }
+
+    /** As withTv, for what doesn't go over the remote channel (inputs, apps, the volume): runs as soon as the TV says on. */
+    private void withTvNow(String what, Runnable action) {
+        if (tv.connected()) { action.run(); return; }
+        tv.ensureOn(what, why -> { if (why != null) refuse(why); else action.run(); });
+    }
+
+    private void refuse(String why) {
+        Views.strongTick(root, prefs.vibration());
+        long now = SystemClockNow();
+        if (now - notSentAt > 2000) { notSentAt = now; toast("Not sent: " + why); }
+        updateVolumeLabel();
+    }
+
+    /** Still used where a press can't wait: says so, and checks the TV (reconnecting if it's on) for the next press. */
     private void notSent() {
         Views.strongTick(root, prefs.vibration());
         long now = SystemClockNow();
         if (now - notSentAt > 2000) { notSentAt = now; toast("Not sent: not connected to the TV"); }
+        tv.ensureOn("press", why -> {});
     }
 
     private View homeButton() {
@@ -1095,16 +1124,18 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         r.addView(divider, ui.margins(new LinearLayout.LayoutParams(ui.dp(1), ui.dp(24)), 8, 0, 4, 0));
         FrameLayout down = circleFlat(Icons.MINUS);
         down.setContentDescription("Volume down");
-        down.setOnClickListener(v -> { if (!tv.connected()) { notSent(); return; } stepVolume(-1); tick(); });
+        down.setOnClickListener(v -> { tick(); withTvNow("volume down", () -> stepVolume(-1)); });
         r.addView(down, sq(40));
         FrameLayout mid = new FrameLayout(this);
         volumeBar = new Views.VolumeBar(this, ui, level -> {
-            if (!tv.connected()) { notSent(); return; }
+            if (tv.state() == Tv.State.OFF) { notSent(); return; }
+            if (tv.soundbar) return;   // 1.0.1: the bar is off with a soundbar (keys only)
             tv.setVolume(level);
+            tv.knownVolume = level;
+            volumeChangedAt = SystemClockNow();
             volumeLabel.setVisibility(View.GONE);
             volumeNumber.setText(String.valueOf(level));
-            h.removeCallbacks(readVolume);
-            h.postDelayed(readVolume, 900);   // the TV may unmute itself on a change: asked again
+            rereadVolumeSoon();   // the TV may unmute itself on a change: asked again
         });
         mid.addView(volumeBar, new FrameLayout.LayoutParams(-1, -1));
         volumeLabel = ui.text("VOLUME", 12, ui.text3, true);
@@ -1115,7 +1146,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         r.addView(volumeNumber, new LinearLayout.LayoutParams(ui.dp(34), -1));
         FrameLayout up = circleFlat(Icons.PLUS);
         up.setContentDescription("Volume up");
-        up.setOnClickListener(v -> { if (!tv.connected()) { notSent(); return; } stepVolume(1); tick(); });
+        up.setOnClickListener(v -> { tick(); withTvNow("volume up", () -> stepVolume(1)); });
         r.addView(up, sq(40));
         return r;
     }
@@ -1129,58 +1160,86 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     }
 
     /**
-     * The phone's volume buttons: a few steps a press (Settings). With the TV's level known it's set in one go; else the
-     * TV's volume key is sent that many times.
+     * The −/+ buttons and the phone's volume buttons: a few steps a press (Settings). 1.0.1: an exact level only while
+     * the TV's level is fresh (read, set or heard within 3 s, or kept current by the TV's volume events) and the sound
+     * isn't on a soundbar; otherwise the TV's own volume keys, so an old number can't make the sound jump.
      */
     private void stepVolume(int dir) {
         int step = prefs.volumeStep();
-        if (volumeBar.level >= 0) {
-            int to = Math.max(0, Math.min(100, volumeBar.level + dir * step));
+        if (tv.volumeFresh(3000)) {
+            int to = Math.max(0, Math.min(100, tv.knownVolume + dir * step));
             tv.setVolume(to);
-            nudgeVolume(to - volumeBar.level);
+            tv.knownVolume = to;
+            showVolume(to);
+            volumeChangedAt = SystemClockNow();
         } else {
             for (int i = 0; i < step; i++) tv.key(dir > 0 ? "KEY_VOLUP" : "KEY_VOLDOWN");
         }
+        rereadVolumeSoon();
     }
 
-    private void nudgeVolume(int d) {
-        if (volumeBar.level < 0) return;
-        volumeBar.level = Math.max(0, Math.min(100, volumeBar.level + d));
-        volumeBar.invalidate();
-        volumeNumber.setText(String.valueOf(volumeBar.level));
+    /** 1.0.1: the last change made here (the bar, −/+): reads and events within 0.3 s of it don't pull the bar back. */
+    private long volumeChangedAt;
+    private long volumeReadAt;
+
+    /** 1.0.1: the level is read again 0.3 s after any change (bar, −/+, the phone's buttons, two-finger swipes). */
+    private void rereadVolumeSoon() {
         h.removeCallbacks(readVolume);
-        h.postDelayed(readVolume, 900);
+        h.postDelayed(readVolume, 300);
+    }
+
+    private void showVolume(int v) {
+        if (volumeBar == null) return;
+        volumeBar.level = v;
+        volumeBar.invalidate();
+        volumeNumber.setText(v < 0 ? "" : String.valueOf(v));
+        volumeLabel.setVisibility(v < 0 ? View.VISIBLE : View.GONE);
+        updateVolumeDim();
     }
 
     /**
-     * 0.23-beta.18: the TV's volume. Right after connecting or waking, the TV's media renderer (UPnP, port 9197) often
-     * doesn't answer yet, and an unread level used to leave the bar empty and dead until something read it again by
-     * chance. Now it's asked again after 2, 4, 8… s (up to 30 s apart) until it answers, and on every tab change and
-     * return to the app; the bar takes taps and drags meanwhile.
+     * 0.23-beta.18, 1.0.1: the TV's volume (UPnP GetVolume, port 9197). Read on every tab change and return to the app,
+     * 0.3 s after a change, and every 5 s while the app is on screen as a back-up to the TV's volume events.
      */
-    private int volumeMisses;
-
     private final Runnable readVolume = () -> {
-        if (volumeBar == null) return;
-        h.removeCallbacks(this.readVolumeAgain);
+        if (volumeBar == null || tv.state() == Tv.State.OFF) return;
+        volumeReadAt = SystemClockNow();
         tv.volume(v -> {
-            if (v >= 0) {
-                volumeMisses = 0;
-                volumeBar.level = v;
-                volumeBar.invalidate();
-                volumeNumber.setText(String.valueOf(v));
-            } else if (tv.connected() && this.isResumed) {
-                if (volumeMisses++ == 0) tv.log("Volume: the TV's level couldn't be read yet; asking again");
-                h.postDelayed(this.readVolumeAgain, Math.min(30_000, 2000L << Math.min(4, volumeMisses - 1)));
-            }
-            volumeLabel.setVisibility(volumeBar.level < 0 ? View.VISIBLE : View.GONE);
-            updateVolumeLabel();
+            if (v < 0 && tv.knownVolume < 0) { volumeLabel.setVisibility(View.VISIBLE); updateVolumeLabel(); }
         });
         // 0.23-beta.2: and whether the sound is off (UPnP GetMute); when the TV doesn't say, the phone's own count stays.
         tv.mute(m -> { if (m != null) updateMuteIcon(); });
     };
 
-    private final Runnable readVolumeAgain = () -> h.post(readVolume);
+    /** 1.0.1: every second while the app is on screen: the number dims when stale; every 5 s the level is read. */
+    private final Runnable volumeTick = new Runnable() {
+        @Override public void run() {
+            if (!isResumed) return;
+            updateVolumeDim();
+            if (SystemClockNow() - volumeReadAt >= 5000 && tv.state() != Tv.State.OFF) readVolume.run();
+            h.postDelayed(this, 1000);
+        }
+    };
+
+    /**
+     * 1.0.1: the number and the bar's fill dim when the level can't be trusted: no volume events and nothing read for
+     * over 6 s (one 5 s read missed). The buttons follow the stricter 3 s rule (keys when older).
+     */
+    private void updateVolumeDim() {
+        if (volumeBar == null) return;
+        boolean stale = volumeBar.level >= 0 && !tv.volumeFresh(6000);
+        if (volumeBar.stale != stale) { volumeBar.stale = stale; volumeBar.invalidate(); }
+        volumeNumber.setAlpha(stale ? 0.4f : 1f);
+    }
+
+    @Override public void onVolume(int level, Boolean mute) {
+        if (mute != null) updateMuteIcon();
+        if (volumeBar == null) return;
+        updateVolumeLabel();
+        if (tv.soundbar) return;
+        if (level >= 0 && SystemClockNow() - volumeChangedAt > 300) showVolume(level);
+        else updateVolumeDim();
+    }
 
     private FrameLayout muteButton;
     private ImageView muteIcon;
@@ -1192,8 +1251,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         tick();
         Tv.muted = !Tv.muted;
         updateMuteIcon();
-        h.removeCallbacks(readVolume);
-        h.postDelayed(readVolume, 900);
+        rereadVolumeSoon();
     }
 
     private void updateMuteIcon() {
@@ -2655,20 +2713,26 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private void open(String entry) {
         String id = idOf(entry);
         if (id.isEmpty()) return;
-        if (!tv.connected()) { notSent(); return; }
-        nowOnTv = id;
-        if (id.startsWith("input:")) {
-            Actions.openInput(this, id, this::toast);
-            prefs.opened(entry);
-        } else {
-            Actions.open(this, entry, this::toast);
-        }
-        refreshTiles();
+        // 1.0.1: inputs and apps go through IP Control, the local channel and the TV's server, none of which needs the
+        // remote channel: a dropped or stale connection no longer refuses them (it said "not connected" with the TV on).
+        withTvNow("open " + id, () -> {
+            nowOnTv = id;
+            if (id.startsWith("input:")) {
+                Actions.openInput(this, id, this::toast);
+                prefs.opened(entry);
+            } else {
+                Actions.open(this, entry, this::toast);
+            }
+            refreshTiles();
+        });
     }
 
     private void goHome() {
         tick();
-        if (!tv.connected()) { notSent(); return; }
+        withTvNow("Home", this::goHomeNow);   // 1.0.1: Free My TV opens over the TV's server; the key fallback is queued
+    }
+
+    private void goHomeNow() {
         if (!nowOnTv.isEmpty() && !nowOnTv.startsWith("input:")) {
             for (String e : prefs.recent()) if (idOf(e).equals(nowOnTv)) { prefs.lastApp(e); break; }
         }
@@ -3412,7 +3476,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         int k = e.getKeyCode();
-        if ((k == KeyEvent.KEYCODE_VOLUME_UP || k == KeyEvent.KEYCODE_VOLUME_DOWN) && prefs.remoteMode() && prefs.volumeKeys() && tv.connected()) {
+        if ((k == KeyEvent.KEYCODE_VOLUME_UP || k == KeyEvent.KEYCODE_VOLUME_DOWN) && prefs.remoteMode() && prefs.volumeKeys() && tv.state() != Tv.State.OFF && !tv.host().isEmpty()) {
             if (e.getAction() == KeyEvent.ACTION_DOWN) stepVolume(k == KeyEvent.KEYCODE_VOLUME_UP ? 1 : -1);
             return true;
         }
@@ -4208,9 +4272,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     private void updateVolumeLabel() {
         if (volumeLabel == null) return;
         boolean off = tv.state() == Tv.State.OFF;
-        volumeLabel.setText(off ? "TV off" : "VOLUME");
-        if (volumeBar != null && volumeBar.enabled == off) { volumeBar.enabled = !off; volumeBar.invalidate(); }
-        if (off && volumeBar != null) {
+        boolean bar = !off && tv.soundbar;   // 1.0.1: the sound is on a soundbar: "Soundbar", keys only
+        volumeLabel.setText(off ? "TV off" : bar ? "Soundbar" : "VOLUME");
+        if (volumeBar != null && volumeBar.enabled == (off || bar)) { volumeBar.enabled = !(off || bar); volumeBar.invalidate(); }
+        if ((off || bar) && volumeBar != null) {
             volumeBar.level = -1;
             volumeBar.invalidate();
             volumeLabel.setVisibility(View.VISIBLE);
@@ -4251,6 +4316,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
                 if (prefs.fresh() && !prefs.onboarded() && onboardPanel == null && setupPanel == null) showTopThree();
                 checkNowOnTv(true);
                 h.post(readVolume);
+                if (isResumed) tv.startVolumeEvents();   // 1.0.1
                 break;
             case FAILED:
                 // A dropped connection comes back by itself, at once and then a little later, before saying so.
@@ -4423,6 +4489,7 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
     }
 
     private void onHidState() {
+        if (hid.connected()) tv.contact("Bluetooth mouse");   // 1.0.1: any answer from the TV counts as on
         updateMouseCover();
         for (MiniPad mini : miniPads) mini.apply();
         // A mouse app was already on the TV while the mouse wasn't connected yet.
@@ -5063,11 +5130,14 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
 
     // MARK: - Views.Remote (the touchpad, arrows and skip strip)
 
-    @Override public void key(String k) { if (tv.connected()) tv.key(k); else notSent(); }
+    @Override public void key(String k) {
+        if (tv.connected()) tv.key(k); else withTv(k, () -> tv.key(k));
+        if (k.equals("KEY_VOLUP") || k.equals("KEY_VOLDOWN") || k.equals("KEY_MUTE")) rereadVolumeSoon();   // 1.0.1: two-finger swipes
+    }
     @Override public void press(String k) { if (tv.connected()) tv.press(k); }
     @Override public void release(String k) { tv.release(k); }   // 0.23-beta.6: queued if the connection is down
     @Override public void mouse(int dx, int dy) { if (tv.connected()) tv.mouseMove(dx, dy); }
-    @Override public void click() { if (tv.connected()) tv.click(); else notSent(); }
+    @Override public void click() { if (tv.connected()) tv.click(); else withTv("click", tv::click); }
 
     @Override public void playPause() {
         tick();
@@ -5099,8 +5169,10 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         h.removeCallbacks(letGo);
         tv.addListener(this);
         if (tv.host().isEmpty()) { showSetup(); return; }
-        if (tv.connected()) { tv.checkAlive(); checkNowOnTv(true); h.post(readVolume); }
+        if (tv.connected()) { tv.checkAlive(); checkNowOnTv(true); h.post(readVolume); tv.startVolumeEvents(); }
         else tv.connect();
+        h.removeCallbacks(volumeTick);
+        h.postDelayed(volumeTick, 1000);   // 1.0.1
         Lounge.get(this).start(ytListener);   // 0.23-beta.18: only when linked
         updateSub();
         h.post(subTick);
@@ -5119,6 +5191,8 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         super.onPause();
         tv.releaseHeld();   // 0.23-beta.5: nothing stays held on the TV when the app goes away
         isResumed = false;
+        h.removeCallbacks(volumeTick);   // 1.0.1: volume reads and events only while the app is on screen
+        tv.stopVolumeEvents();
         setPointing(false);
         updateWarmGyro();   // 0.23-beta.9: the warm gyro rests while the app is away
         updateNowWatch();
@@ -5133,7 +5207,6 @@ public class MainActivity extends Activity implements Tv.Listener, Views.Remote 
         h.removeCallbacks(screenTimeout);
         h.removeCallbacks(autoPoll);
         h.removeCallbacks(readVolume);   // 0.23-beta.18
-        h.removeCallbacks(readVolumeAgain);
         try { unregisterReceiver(bluetoothState); } catch (RuntimeException ignored) {}
         setPointing(false);
         stopEdgeScroll();

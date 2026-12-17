@@ -1,5 +1,35 @@
 # Tizen Remote: changes
 
+## 1.0.1 (17 December 2026)
+
+Volume in step with the TV, and a fix for inputs refused while the TV was on. Untested on the TV.
+
+- Fixed: tapping an input tile (PC, PS5) could say "Not sent: not connected to the TV" while the TV was plainly on and
+  the Bluetooth mouse and touch worked. The cause: the remote counted the TV as off and never looked again. A
+  "standby" read once (the TV's server can say so for a moment while it starts, and the input check every 9 s asks
+  it) or a dropped remote channel left it there, and the tiles were refused on that alone, though inputs and apps go
+  through IP Control, the local channel and the TV's server, which don't need that channel. Now:
+  - any answer from the TV counts as on: the remote channel (8001/8002), IP Control, the volume, the TV's volume
+    events, the Bluetooth mouse connecting. One while the remote counts the TV as off makes it check and reconnect;
+  - before refusing a press, the TV's server is asked once (1 s): if it says on, the remote reconnects and the press
+    goes ahead (inputs, apps, Home and the volume at once; keys once the channel is back, up to 3 s). Only no
+    answer, or "standby", refuses, with the reason ("the TV isn't answering", "the TV is in standby");
+  - the Connection log says what the remote's idea of the TV came from when it refuses ("… refused: the TV says
+    standby (state OFF (from 8001 said standby), last answer: IP Control 40 s ago)") or goes ahead anyway.
+- Volume in step with the TV:
+  - the TV's own volume events (its media renderer's RenderingControl LastChange, as Home Assistant does): the phone
+    listens for them while the app is on screen, renews before they run out and cancels on leaving. Logged once
+    ("Volume events: subscribed" or "not subscribed (…)"); without them nothing changes but the reads below;
+  - the level is also read every 5 s while the app is on screen, and 0.3 s after any change: the bar, −/+, the
+    phone's buttons, Mute and two-finger swipes on the touchpad;
+  - −/+, the phone's volume buttons and the lock-screen buttons set an exact level only while the level is fresh
+    (read, set or heard within 3 s, or kept current by the TV's events); otherwise they send the TV's volume keys, so
+    an old number can't make the sound jump;
+  - a number that may be out of date (no events and nothing read for 6 s) dims, with the bar's fill;
+  - where IP Control says the sound goes to a soundbar, ARC, optical or Bluetooth, the bar says "Soundbar" and the
+    buttons send the volume keys only. The output IP Control reports is logged once (its name differs by model).
+- The phone's volume buttons in Remote mode work while the remote reconnects, not only once connected.
+
 ## 1.0 (5 December 2026)
 
 The first stable release, after the 0.23 betas and their test rounds on a 2023 Samsung (Tizen 7). Since 0.23-beta.20:

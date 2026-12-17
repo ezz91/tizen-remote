@@ -50,12 +50,12 @@ final class Actions {
                     if (!ok) { say.say("The TV didn't open Free My TV"); return; }
                     waitForFmt(tv, 0, () -> {
                         if (press != inputPress) return;
-                        tv.key("KEY_" + port);
+                        tv.whenConnected(3000, () -> tv.key("KEY_" + port));
                     }, say);
                 });
                 return;
             }
-            tv.key("KEY_HDMI" + port);
+            tv.whenConnected(3000, () -> { if (press == inputPress) tv.key("KEY_HDMI" + port); });   // 1.0.1: after a reconnect
         });
     }
 
@@ -76,31 +76,30 @@ final class Actions {
     }
 
     /**
-     * The volume by the step in Settings. 1.20: the level is read from the TV once, then remembered for 20 seconds,
-     * so quick presses add up straight away instead of each waiting for a read (only the newest level is sent).
+     * The volume by the step in Settings. 1.0.1: an exact level only while the TV's level is known and fresh (read, set
+     * or heard within 3 s, or kept current by the TV's volume events), never with a soundbar; otherwise the TV's own
+     * volume keys, so a stale number can't jump the sound. The level is read again 0.3 s after each change.
      */
-    private static int level = -1;
-    private static long levelAt;
-
     static void volume(Context c, int dir) {
         Tv tv = Tv.get(c);
         int step = new Prefs(c).volumeStep();
-        long now = System.currentTimeMillis();
-        if (level >= 0 && now - levelAt < 20_000) {
-            level = Math.max(0, Math.min(100, level + dir * step));
-            levelAt = now;
-            tv.setVolume(level);
-            return;
+        if (tv.volumeFresh(3000)) {
+            int to = Math.max(0, Math.min(100, tv.knownVolume + dir * step));
+            tv.knownVolume = to;
+            tv.setVolume(to);
+        } else {
+            for (int i = 0; i < step; i++) tv.key(dir > 0 ? "KEY_VOLUP" : "KEY_VOLDOWN");
         }
-        tv.volume(v -> {
-            if (v >= 0) {
-                level = Math.max(0, Math.min(100, v + dir * step));
-                levelAt = System.currentTimeMillis();
-                tv.setVolume(level);
-            } else {
-                for (int i = 0; i < step; i++) tv.key(dir > 0 ? "KEY_VOLUP" : "KEY_VOLDOWN");
-            }
-        });
+        rereadVolume(c);
+    }
+
+    private static Tv rereadTv;
+    private static final Runnable reread = () -> { if (rereadTv != null) rereadTv.volume(v -> {}); };
+
+    static void rereadVolume(Context c) {
+        rereadTv = Tv.get(c);
+        main.removeCallbacks(reread);
+        main.postDelayed(reread, 300);
     }
 
     static void playPause(Context c) {
